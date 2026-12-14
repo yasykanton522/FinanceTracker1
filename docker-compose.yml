@@ -6,7 +6,7 @@ services:
     environment:
       POSTGRES_USER: user
       POSTGRES_PASSWORD: password
-      POSTGRES_DB: finance_db
+      POSTGRES_DB: finance
     volumes:
       - postgres_data:/var/lib/postgresql/data/
     ports:
@@ -17,7 +17,7 @@ services:
     ports:
       - "5000:5000"
     environment:
-      - DATABASE_URL=postgresql://user:password@db:5432/finance_db
+      - DATABASE_URL=postgresql+psycopg2://user:password@db:5432/finance
       - SECRET_KEY=super-secret-key-123
     depends_on:
       - db
