@@ -12,19 +12,19 @@
 
         <div class="analytics-card">
             <span>Общий доход</span>
-            <h2 class="positive">85 000 ₽</h2>
+            <h2 class="positive">{{ "%.2f"|format(dashboard_summary.income) }} ₽</h2>
             <p>За текущий месяц</p>
         </div>
 
         <div class="analytics-card">
             <span>Общие расходы</span>
-            <h2 class="negative">32 500 ₽</h2>
+            <h2 class="negative">{{ "%.2f"|format(dashboard_summary.expenses) }} ₽</h2>
             <p>За текущий месяц</p>
         </div>
 
         <div class="analytics-card">
             <span>Разница</span>
-            <h2>52 500 ₽</h2>
+            <h2>{{ "%.2f"|format(dashboard_summary.balance) }} ₽</h2>
             <p>Доходы минус расходы</p>
         </div>
 
@@ -32,38 +32,74 @@
 
     <div class="analytics-section">
         <h2>Динамика финансов</h2>
-        <p>Здесь будет график изменения доходов и расходов.</p>
-
-        <div class="chart-placeholder">
-            <span>График доходов и расходов</span>
-        </div>
+        <canvas id="monthlyChart"></canvas>
     </div>
 
     <div class="analytics-section">
         <h2>Расходы по категориям</h2>
-
-        <div class="category-stat">
-            <span>Продукты</span>
-            <strong>12 000 ₽</strong>
-        </div>
-
-        <div class="category-stat">
-            <span>Развлечения</span>
-            <strong>8 500 ₽</strong>
-        </div>
-
-        <div class="category-stat">
-            <span>Транспорт</span>
-            <strong>3 000 ₽</strong>
-        </div>
-
-        <div class="category-stat">
-            <span>Покупки</span>
-            <strong>9 000 ₽</strong>
-        </div>
-
+        <canvas id="categoryChart"></canvas>
     </div>
 
 </div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+    const monthlyLabels = {{ monthly_summary.labels | tojson }};
+    const monthlyIncome = {{ monthly_summary.income | tojson }};
+    const monthlyExpenses = {{ monthly_summary.expenses | tojson }};
+
+    const categoryLabels = {{ category_expenses.labels | tojson }};
+    const categoryValues = {{ category_expenses['values'] | tojson }};
+
+    new Chart(document.getElementById('monthlyChart'), {
+        type: 'line',
+        data: {
+            labels: monthlyLabels,
+            datasets: [
+                {
+                    label: 'Доходы',
+                    data: monthlyIncome,
+                    borderColor: '#36c995',
+                    backgroundColor: 'rgba(54, 201, 149, 0.1)',
+                    tension: 0.3
+                },
+                {
+                    label: 'Расходы',
+                    data: monthlyExpenses,
+                    borderColor: '#ff5c70',
+                    backgroundColor: 'rgba(255, 92, 112, 0.1)',
+                    tension: 0.3
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false
+        }
+    });
+
+    new Chart(document.getElementById('categoryChart'), {
+        type: 'doughnut',
+        data: {
+            labels: categoryLabels,
+            datasets: [{
+                data: categoryValues,
+                backgroundColor: [
+                    '#8b5cf6',
+                    '#36c995',
+                    '#ff5c70',
+                    '#fbbf24',
+                    '#38bdf8',
+                    '#f472b6'
+                ]
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false
+        }
+    });
+</script>
 
 {% endblock %}

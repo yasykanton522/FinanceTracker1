@@ -1,0 +1,69 @@
+
+{% extends "base.html" %}
+
+{% block title %}Добавить операцию — FinanceTracker{% endblock %}
+{% block page_title %}Добавить операцию{% endblock %}
+
+{% block content %}
+
+<div class="transaction-form-page">
+
+    <div class="transaction-form-header">
+        <h2>Новая операция</h2>
+        <p>Заполните информацию о доходе или расходе</p>
+    </div>
+
+    <div class="transaction-form-card">
+
+        <form method="POST">
+            {{ form.hidden_tag() }}
+
+            <div class="transaction-form-grid">
+
+                <div class="transaction-form-field">
+                    {{ form.kind.label }}
+                    {{ form.kind(class="transaction-form-control") }}
+                </div>
+
+                <div class="transaction-form-field">
+                    {{ form.account_id.label }}
+                    {{ form.account_id(class="transaction-form-control") }}
+                </div>
+
+                <div class="transaction-form-field">
+                    {{ form.category_id.label }}
+                    {{ form.category_id(class="transaction-form-control") }}
+                </div>
+
+                <div class="transaction-form-field">
+                    {{ form.amount.label }}
+                    {{ form.amount(class="transaction-form-control", placeholder="0.00") }}
+                </div>
+
+                <div class="transaction-form-field full-width">
+                    {{ form.date.label }}
+                    {{ form.date(class="transaction-form-control") }}
+                </div>
+
+                <div class="transaction-form-field full-width">
+                    {{ form.comment.label }}
+                    {{ form.comment(class="transaction-form-control", placeholder="Например, покупка продуктов") }}
+                </div>
+
+            </div>
+
+            <div class="transaction-form-actions">
+                {{ form.submit(class="add-transaction-btn") }}
+
+                <a href="{{ url_for('main.transactions') }}" class="transaction-cancel-btn">
+                    Отмена
+                </a>
+            </div>
+
+        </form>
+
+    </div>
+
+</div>
+
+{% endblock %}

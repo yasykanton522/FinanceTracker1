@@ -1,12 +1,23 @@
 from flask import render_template, redirect, url_for, flash, request
 from app.forms import ChangePasswordForm, RequestResetForm, ResetPasswordForm
 from itsdangerous import URLSafeTimedSerializer
-
+from app.transaction import get_transactions
 from flask import Blueprint, render_template, redirect, url_for, flash
 from flask_login import login_user, logout_user, login_required, current_user
 from app.extensions import db
 from app.models import User, Account, Category
-from app.forms import RegisterForm, LoginForm, AccountForm
+from app.forms import RegisterForm, LoginForm, AccountForm, TransactionForm
+from app.budgets import get_budgets, get_budget_status
+from app.analytics import (
+    get_monthly_summary,
+    get_category_expenses,
+    get_dashboard_summary
+)
+from datetime import date
+from app.transaction import add_transaction, get_transactions
+from app.models import Account, Category
+from app.finance_models import Transaction
+
 
 main_bp = Blueprint('main', __name__)
 
@@ -77,6 +88,161 @@ def dashboard():
     categories = Category.query.filter_by(user_id=current_user.id).all()
     return render_template('dashboard.html', accounts=accounts, categories=categories)
 
+# --- ОПЕРАЦИИ ---
+
+@main_bp.route('/transactions')
+@login_required
+def transactions():
+    page = request.args.get('page', 1, type=int)
+
+    transactions_page = get_transactions(
+        user_id=current_user.id,
+        page=page
+    )
+
+    categories = Category.query.filter_by(
+        user_id=current_user.id
+    ).all()
+
+    categories_by_id = {
+        category.id: category.name
+        for category in categories
+    }
+
+    return render_template(
+        'transactions.html',
+        transactions=transactions_page.items,
+        pagination=transactions_page,
+        categories_by_id=categories_by_id
+    )
+
+
+# --- ДОБАВЛЕНИЕ ОПЕРАЦИИ ---
+
+@main_bp.route('/transactions/add', methods=['GET', 'POST'])
+@login_required
+def add_transaction_page():
+    form = TransactionForm()
+
+    accounts = Account.query.filter_by(
+        user_id=current_user.id
+    ).all()
+
+    categories = Category.query.filter_by(
+        user_id=current_user.id
+    ).all()
+
+    form.account_id.choices = [
+        (account.id, account.name) for account in accounts
+    ]
+
+    form.category_id.choices = [
+        (category.id, f"{category.name} ({'доход' if category.kind == 'income' else 'расход'})")
+        for category in categories
+    ]
+
+    if not accounts:
+        flash('Сначала создайте счёт.', 'warning')
+        return redirect(url_for('main.create_account'))
+
+    if form.validate_on_submit():
+        try:
+            add_transaction(
+                user_id=current_user.id,
+                account_id=form.account_id.data,
+                category_id=form.category_id.data,
+                amount=form.amount.data,
+                kind=form.kind.data,
+                date=form.date.data,
+                comment=form.comment.data
+            )
+
+            flash('Операция успешно добавлена!', 'success')
+            return redirect(url_for('main.transactions'))
+
+        except ValueError as error:
+            flash(str(error), 'danger')
+            print("ОШИБКА ДОБАВЛЕНИЯ:", error)
+
+    elif request.method == 'POST':
+        print("ОШИБКИ ФОРМЫ:", form.errors)
+
+    return render_template('transaction_form.html', form=form)
+
+# --- УДАЛЕНИЕ ОПЕРАЦИИ ---
+
+@main_bp.route('/transactions/<int:transaction_id>/delete', methods=['POST'])
+@login_required
+def delete_transaction(transaction_id):
+    transaction = Transaction.query.filter_by(
+        id=transaction_id,
+        user_id=current_user.id
+    ).first_or_404()
+
+    db.session.delete(transaction)
+    db.session.commit()
+
+    flash('Операция успешно удалена!', 'success')
+    return redirect(url_for('main.transactions'))
+
+# --- БЮДЖЕТЫ ---
+@main_bp.route('/budgets')
+@login_required
+def budgets():
+    today = date.today()
+
+    budgets_list = get_budgets(
+        user_id=current_user.id,
+        month=today.month,
+        year=today.year
+    )
+
+    budgets_data = []
+
+    for budget in budgets_list:
+        status = get_budget_status(current_user.id, budget.id)
+
+        budgets_data.append({
+            "budget": budget,
+            "status": status
+        })
+
+    return render_template(
+        'budgets.html',
+        budgets=budgets_data
+    )
+
+
+# --- АНАЛИТИКА ---
+@main_bp.route('/analytics')
+@login_required
+def analytics():
+    today = date.today()
+
+    monthly_summary = get_monthly_summary(
+        current_user.id,
+        today.year
+    )
+
+    category_expenses = get_category_expenses(
+        current_user.id,
+        today.year,
+        today.month
+    )
+
+    dashboard_summary = get_dashboard_summary(
+        current_user.id,
+        today.year,
+        today.month
+    )
+
+    return render_template(
+        'analytics.html',
+        monthly_summary=monthly_summary,
+        category_expenses=category_expenses,
+        dashboard_summary=dashboard_summary
+    )
+
 # --- СОЗДАНИЕ СЧЕТА ---
 @main_bp.route('/account/create', methods=['GET', 'POST'])
 @login_required
@@ -95,6 +261,12 @@ def create_account():
         return redirect(url_for('main.dashboard'))
         
     return render_template('create_account.html', form=form)
+
+# --- НАСТРОЙКИ ---
+@main_bp.route('/settings')
+@login_required
+def settings():
+    return render_template('settings.html')
 
 # --- СМЕНА ПАРОЛЯ ---
 @main_bp.route('/change-password', methods=['GET', 'POST'])

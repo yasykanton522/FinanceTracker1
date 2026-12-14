@@ -1,6 +1,6 @@
 from flask_wtf import FlaskForm
-from wtforms import StringField, PasswordField, SelectField, DecimalField, SubmitField
 from wtforms.validators import DataRequired, Email, Length, EqualTo
+from wtforms import StringField, PasswordField, SelectField, DecimalField, SubmitField, DateTimeLocalField
 
 class RegisterForm(FlaskForm):
     email = StringField('Email', validators=[DataRequired(), Email()])
@@ -33,3 +33,41 @@ class ResetPasswordForm(FlaskForm):
     new_password = PasswordField('Новый пароль', validators=[DataRequired(), Length(min=6)])
     confirm_password = PasswordField('Повторите новый пароль', validators=[DataRequired(), EqualTo('new_password')])
     submit = SubmitField('Сбросить пароль')
+
+class TransactionForm(FlaskForm):
+    kind = SelectField(
+        'Тип операции',
+        choices=[
+            ('income', 'Доход'),
+            ('expense', 'Расход')
+        ],
+        validators=[DataRequired()]
+    )
+
+    account_id = SelectField(
+        'Счёт',
+        coerce=int,
+        validators=[DataRequired()]
+    )
+
+    category_id = SelectField(
+        'Категория',
+        coerce=int,
+        validators=[DataRequired()]
+    )
+
+    amount = DecimalField(
+        'Сумма',
+        places=2,
+        validators=[DataRequired()]
+    )
+
+    date = DateTimeLocalField(
+        'Дата и время',
+        format='%Y-%m-%dT%H:%M',
+        validators=[DataRequired()]
+    )
+
+    comment = StringField('Комментарий')
+
+    submit = SubmitField('Добавить операцию')

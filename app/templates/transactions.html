@@ -14,9 +14,9 @@
             <p>История ваших доходов и расходов</p>
         </div>
 
-        <button class="add-transaction-btn">
+        <a href="{{ url_for('main.add_transaction_page') }}" class="add-transaction-btn">
             + Добавить операцию
-        </button>
+        </a>
     </div>
 
     <div class="transaction-filters">
@@ -35,10 +35,9 @@
 
         <select id="categoryFilter">
             <option value="all">Все категории</option>
-            <option value="Доход">Доход</option>
-            <option value="Продукты">Продукты</option>
+            <option value="Еда">Еда</option>
+            <option value="Зарплата">Зарплата</option>
             <option value="Транспорт">Транспорт</option>
-            <option value="Развлечения">Развлечения</option>
         </select>
 
     </div>
@@ -50,42 +49,100 @@
             <span>Категория</span>
             <span>Дата</span>
             <span>Сумма</span>
+            <span></span>
         </div>
 
-        <div class="transactions-table-row" data-type="income">
-            <span>Заработная плата</span>
-            <span>Доход</span>
-            <span>10.12.2026</span>
-            <span class="positive">+85 000 ₽</span>
+        <!-- Демонстрационные операции -->
+
+        <div class="transactions-table-row" data-type="expense">
+            <span>Покупка продуктов</span>
+            <span>Еда</span>
+            <span>12.12.2026</span>
+            <span class="negative">-2 500.00 ₽</span>
+            <span></span>
+        </div>
+
+        <div class="transactions-table-row" data-type="expense">
+            <span>Поездка на автобусе</span>
+            <span>Транспорт</span>
+            <span>12.12.2026</span>
+            <span class="negative">-60.00 ₽</span>
+            <span></span>
         </div>
 
         <div class="transactions-table-row" data-type="expense">
             <span>Покупка продуктов</span>
-            <span>Продукты</span>
-            <span>09.12.2026</span>
-            <span class="negative">-4 500 ₽</span>
-        </div>
-
-        <div class="transactions-table-row" data-type="expense">
-            <span>Такси</span>
-            <span>Транспорт</span>
-            <span>08.12.2026</span>
-            <span class="negative">-850 ₽</span>
+            <span>Еда</span>
+            <span>13.12.2026</span>
+            <span class="negative">-1 200.00 ₽</span>
+            <span></span>
         </div>
 
         <div class="transactions-table-row" data-type="income">
-            <span>Фриланс</span>
-            <span>Доход</span>
-            <span>07.12.2026</span>
-            <span class="positive">+12 000 ₽</span>
+            <span>Зарплата</span>
+            <span>Зарплата</span>
+            <span>13.12.2026</span>
+            <span class="positive">+45 000.00 ₽</span>
+            <span></span>
         </div>
 
         <div class="transactions-table-row" data-type="expense">
-            <span>Кино</span>
-            <span>Развлечения</span>
-            <span>06.12.2026</span>
-            <span class="negative">-1 200 ₽</span>
+            <span>Поездка на такси</span>
+            <span>Транспорт</span>
+            <span>14.12.2026</span>
+            <span class="negative">-450.00 ₽</span>
+            <span></span>
         </div>
+
+        <div class="transactions-table-row" data-type="income">
+            <span>Зарплата</span>
+            <span>Зарплата</span>
+            <span>14.12.2026</span>
+            <span class="positive">+45 000.00 ₽</span>
+            <span></span>
+        </div>
+
+        <!-- Реальные операции из базы данных -->
+
+        {% for transaction in transactions %}
+
+        <div class="transactions-table-row" data-type="{{ transaction.kind }}">
+
+            <span>
+                {{ transaction.comment or 'Операция' }}
+            </span>
+
+            <span>
+                {{ categories_by_id.get(transaction.category_id, 'Без категории') }}
+            </span>
+
+            <span>
+                {{ transaction.date.strftime('%d.%m.%Y') }}
+            </span>
+
+            <span class="{{ 'positive' if transaction.kind == 'income' else 'negative' }}">
+                {{ '+' if transaction.kind == 'income' else '-' }}{{ "%.2f"|format(transaction.amount) }} ₽
+            </span>
+
+            <span>
+                <form method="POST"
+                      action="{{ url_for('main.delete_transaction', transaction_id=transaction.id) }}"
+                      onsubmit="return confirm('Удалить эту операцию?');">
+
+                    <button type="submit" class="delete-transaction-btn">
+                        Удалить
+                    </button>
+
+                </form>
+            </span>
+
+        </div>
+
+        {% endfor %}
+
+        {% if not transactions %}
+            <p>Реальных операций пока нет.</p>
+        {% endif %}
 
     </div>
 

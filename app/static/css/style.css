@@ -1058,3 +1058,138 @@ body {
         padding: 28px 22px;
     }
 }
+
+
+/* ADD TRANSACTION FORM */
+
+.transaction-form-page {
+    display: flex;
+    flex-direction: column;
+    gap: 25px;
+    max-width: 850px;
+}
+
+.transaction-form-header h2 {
+    font-size: 20px;
+    margin-bottom: 8px;
+}
+
+.transaction-form-header p {
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
+.transaction-form-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 30px;
+}
+
+.transaction-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 22px;
+}
+
+.transaction-form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.transaction-form-field label {
+    color: #d0d0d0;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.transaction-form-control {
+    width: 100%;
+    min-height: 46px;
+    background: #0c0c0c;
+    border: 1px solid #303030;
+    border-radius: 9px;
+    padding: 12px 14px;
+    color: white;
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+    transition: 0.2s;
+}
+
+.transaction-form-control:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.12);
+}
+
+.transaction-form-control option {
+    background: #141414;
+    color: white;
+}
+
+.transaction-form-field.full-width {
+    grid-column: 1 / -1;
+}
+
+.transaction-form-actions {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    margin-top: 28px;
+}
+
+.transaction-form-actions .add-transaction-btn {
+    font-family: inherit;
+}
+
+.transaction-cancel-btn {
+    color: var(--text-muted);
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 600;
+    transition: 0.2s;
+}
+
+.transaction-cancel-btn:hover {
+    color: white;
+}
+
+@media (max-width: 600px) {
+    .transaction-form-card {
+        padding: 20px;
+    }
+
+    .transaction-form-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .transaction-form-field.full-width {
+        grid-column: auto;
+    }
+
+    .transaction-form-actions {
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .transaction-form-actions .add-transaction-btn {
+        width: 100%;
+    }
+
+    .transaction-cancel-btn {
+        text-align: center;
+        padding: 10px;
+    }
+}
+
+/* Графики аналитики */
+
+.analytics-section canvas {
+    width: 100% !important;
+    max-height: 320px;
+}
+
+.analytics-section {
+    margin-bottom: 24px;
+}
