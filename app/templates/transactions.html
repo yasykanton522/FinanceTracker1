@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+
+{% block title %}Операции — FinanceTracker{% endblock %}
+{% block page_title %}Операции{% endblock %}
+
+{% block content %}
+
+<div class="transactions-page">
+
+    <div class="transactions-header">
+
+        <a href="{{ url_for('main.add_transaction_page') }}" class="add-transaction-btn">
+            + Добавить операцию
+        </a>
+    </div>
+
+    <div class="transaction-filters">
+
+        <input
+            type="text"
+            id="transactionSearch"
+            placeholder="Поиск операций..."
+        >
+
+        <select id="typeFilter">
+            <option value="all">Все операции</option>
+            <option value="income">Доходы</option>
+            <option value="expense">Расходы</option>
+        </select>
+
+        <select id="categoryFilter">
+            <option value="all">Все категории</option>
+            {% for cat_id, cat_name in (categories_by_id or {}).items() %}
+                <option value="{{ cat_name }}">{{ cat_name }}</option>
+            {% endfor %}
+        </select>
+
+    </div>
+
+    <div class="transactions-table">
+
+        <div class="transactions-table-header">
+            <span>Название</span>
+            <span>Категория</span>
+            <span>Дата</span>
+            <span>Сумма</span>
+            <span></span>
+        </div>
+
+        {% for transaction in transactions %}
+            {% set cat_name = (categories_by_id or {}).get(transaction.category_id, 'Без категории') %}
+
+            <div class="transactions-table-row" data-type="{{ transaction.kind }}" data-category="{{ cat_name }}">
+
+                <span>
+                    {{ transaction.comment or 'Операция' }}
+                </span>
+
+                <span>
+                    {{ cat_name }}
+                </span>
+
+                <span>
+                    {{ transaction.date.strftime('%d.%m.%Y') if transaction.date else '' }}
+                </span>
+
+                <span class="{{ 'positive' if transaction.kind == 'income' else 'negative' }}">
+                    {{ '+' if transaction.kind == 'income' else '-' }}{{ "%.2f"|format((transaction.amount or 0)|float) }} ₽
+                </span>
+
+                <span>
+                    <form method="POST"
+                          action="{{ url_for('main.delete_transaction', transaction_id=transaction.id) }}"
+                          onsubmit="return confirm('Удалить эту операцию?');">
+
+                        <button type="submit" class="delete-transaction-btn">
+                            Удалить
+                        </button>
+
+                    </form>
+                </span>
+
+            </div>
+
+        {% else %}
+            <p class="empty-state">Операций пока нет.</p>
+        {% endfor %}
+
+    </div>
+
+</div>
+
+{% endblock %}

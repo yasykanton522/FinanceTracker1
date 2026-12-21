@@ -1,16 +1,55 @@
 {% extends "base.html" %}
+
+{% block title %}Новый пароль — FinanceTracker{% endblock %}
+{% block page_title %}Новый пароль{% endblock %}
+
 {% block content %}
-<div class="row justify-content-center">
-    <div class="col-md-5">
-        <div class="card shadow-sm p-4 mt-5">
-            <h3 class="text-center mb-4">Новый пароль</h3>
-            <form method="POST">
-                {{ form.hidden_tag() }}
-                <div class="mb-3">{{ form.new_password.label(class="form-label") }}{{ form.new_password(class="form-control") }}</div>
-                <div class="mb-3">{{ form.confirm_password.label(class="form-label") }}{{ form.confirm_password(class="form-control") }}</div>
-                <button type="submit" class="btn btn-success w-100">Сохранить новый пароль</button>
-            </form>
+
+{% macro field_errors(field) %}
+    {% if field.errors %}
+        <div class="field-errors">
+            {% for error in field.errors %}
+                <span class="field-error">{{ error }}</span>
+            {% endfor %}
         </div>
+    {% endif %}
+{% endmacro %}
+
+<div class="transaction-form-page">
+
+    <div class="transaction-form-header">
+        <h2>Новый пароль</h2>
+        <p>Введите и подтвердите новый пароль для аккаунта</p>
     </div>
+
+    <div class="transaction-form-card">
+
+        <form method="POST">
+            {{ form.hidden_tag() }}
+
+            <div class="transaction-form-grid">
+                <div class="transaction-form-field full-width">
+                    {{ form.new_password.label }}
+                    {{ form.new_password(class="transaction-form-control") }}
+                    {{ field_errors(form.new_password) }}
+                </div>
+
+                <div class="transaction-form-field full-width">
+                    {{ form.confirm_password.label }}
+                    {{ form.confirm_password(class="transaction-form-control") }}
+                    {{ field_errors(form.confirm_password) }}
+                </div>
+            </div>
+
+            <div class="transaction-form-actions">
+                <button type="submit" class="add-transaction-btn">Сохранить новый пароль</button>
+                <a href="{{ url_for('main.login') }}" class="transaction-cancel-btn">Ко входу</a>
+            </div>
+
+        </form>
+
+    </div>
+
 </div>
+
 {% endblock %}

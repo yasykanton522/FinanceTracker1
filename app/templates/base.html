@@ -5,11 +5,53 @@
     <title>Finance Tracker</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
 </head>
+<<<<<<< Updated upstream
 <body class="bg-light">
     <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4">
         <div class="container">
             <a class="navbar-brand" href="/">Finance Tracker</a>
             <div class="navbar-nav ms-auto">
+=======
+
+<body>
+
+    <div class="app-container">
+
+        <aside class="sidebar">
+
+            <div class="logo">
+                <span class="logo-icon">F</span>
+                <span>FinanceTracker</span>
+            </div>
+
+            <nav class="navigation">
+                <a href="{{ url_for('main.dashboard') }}" class="nav-link {% if request.endpoint == 'main.dashboard' %}active{% endif %}">Главная</a>
+                <a href="{{ url_for('main.transactions') }}" class="nav-link {% if request.endpoint == 'main.transactions' %}active{% endif %}">Операции</a>
+                <a href="{{ url_for('main.budgets') }}" class="nav-link {% if request.endpoint == 'main.budgets' %}active{% endif %}">Бюджеты</a>
+                <a href="{{ url_for('main.analytics') }}" class="nav-link {% if request.endpoint == 'main.analytics' %}active{% endif %}">Аналитика</a>
+            </nav>
+
+            <div class="sidebar-bottom">
+
+                <a href="{{ url_for('main.settings') }}" class="nav-link {% if request.endpoint == 'main.settings' %}active{% endif %}">Настройки</a>
+
+                <div class="user-profile">
+                    <div class="user-avatar">U</div>
+
+                    <div>
+                        <div class="user-name">
+                            {% if current_user.is_authenticated %}
+                                {{ current_user.email }}
+                            {% else %}
+                                Пользователь
+                            {% endif %}
+                        </div>
+
+                        <div class="user-role">Личный аккаунт</div>
+                    </div>
+                </div>
+
+>>>>>>> Stashed changes
                 {% if current_user.is_authenticated %}
                     <span class="nav-link text-white">{{ current_user.email }}</span>
                     <a class="nav-link" href="{{ url_for('main.logout') }}">Выйти</a>

@@ -1,8 +1,74 @@
 {% extends "base.html" %}
 {% block content %}
+<<<<<<< Updated upstream
 <div class="d-flex justify-content-between align-items-center mb-4">
     <h2>Мои счета</h2>
     <a href="{{ url_for('main.create_account') }}" class="btn btn-primary">+ Добавить счет</a>
+=======
+
+<div class="dashboard">
+
+    <div class="dashboard-section">
+
+        <div class="dashboard-header">
+            <h2>Мои счета</h2>
+
+            <a href="{{ url_for('main.create_account') }}" class="auth-button">
+                + Добавить счёт
+            </a>
+        </div>
+
+        <div class="dashboard-cards">
+
+            {% for account in accounts %}
+
+            <div class="stat-card">
+                <span class="stat-label">{{ account.name }}</span>
+
+                <h2>
+                    {{ "%.2f"|format((account.initial_balance or 0)|float) }} {{ account.currency or '₽' }}
+                </h2>
+
+                <span class="stat-change">
+                    {{ account.type }}
+                </span>
+            </div>
+
+            {% else %}
+
+            <div class="dashboard-section">
+                <p>У вас пока нет счетов. Добавьте свой первый счёт.</p>
+            </div>
+
+            {% endfor %}
+
+        </div>
+
+    </div>
+
+    <div class="dashboard-section">
+
+        <h2>Мои категории</h2>
+
+        {% for cat in categories %}
+
+        <div class="transaction-row">
+            <span>{{ cat.name }}</span>
+
+            <span>
+                {{ 'Расход' if cat.kind == 'expense' else 'Доход' }}
+            </span>
+        </div>
+
+        {% else %}
+
+        <p>Категории пока отсутствуют.</p>
+
+        {% endfor %}
+
+    </div>
+
+>>>>>>> Stashed changes
 </div>
 
 <div class="row">

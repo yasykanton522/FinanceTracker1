@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+
+{% block title %}Аналитика — FinanceTracker{% endblock %}
+{% block page_title %}Аналитика{% endblock %}
+
+{% block content %}
+
+{% set summary = dashboard_summary or {'income': 0, 'expenses': 0, 'balance': 0} %}
+{% set monthly = monthly_summary or {'labels': [], 'income': [], 'expenses': []} %}
+{% set categories_exp = category_expenses or {'labels': [], 'values': []} %}
+
+<div class="analytics-page">
+
+    <div class="analytics-summary">
+
+        <div class="analytics-card">
+            <span>Общий доход</span>
+            <h2 class="positive">{{ "%.2f"|format((summary.income or 0)|float) }} ₽</h2>
+            <p>За месяц</p>
+        </div>
+
+        <div class="analytics-card">
+            <span>Общие расходы</span>
+            <h2 class="negative">{{ "%.2f"|format((summary.expenses or 0)|float) }} ₽</h2>
+            <p>За месяц</p>
+        </div>
+
+        <div class="analytics-card">
+            <span>Разница</span>
+            <h2>{{ "%.2f"|format((summary.balance or 0)|float) }} ₽</h2>
+            <p>Доходы минус расходы</p>
+        </div>
+
+    </div>
+
+    <div class="analytics-section">
+        <h2>Динамика финансов</h2>
+        <div class="chart-box">
+            <canvas id="monthlyChart"></canvas>
+        </div>
+    </div>
+
+    <div class="analytics-section">
+        <h2>Расходы по категориям</h2>
+        <div class="chart-box">
+            <canvas id="categoryChart"></canvas>
+        </div>
+    </div>
+
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<script>
+    const monthlyLabels = {{ (monthly.labels or []) | tojson }};
+    const monthlyIncome = {{ (monthly.income or []) | tojson }};
+    const monthlyExpenses = {{ (monthly.expenses or []) | tojson }};
+
+    const categoryLabels = {{ (categories_exp.labels or []) | tojson }};
+    const categoryValues = {{ (categories_exp['values'] if categories_exp and 'values' in categories_exp else []) | tojson }};
+
+    new Chart(document.getElementById('monthlyChart'), {
+        type: 'line',
+        data: {
+            labels: monthlyLabels,
+            datasets: [
+                {
+                    label: 'Доходы',
+                    data: monthlyIncome,
+                    borderColor: '#36c995',
+                    backgroundColor: 'rgba(54, 201, 149, 0.12)',
+                    tension: 0.3,
+                    fill: true
+                },
+                {
+                    label: 'Расходы',
+                    data: monthlyExpenses,
+                    borderColor: '#ff5c70',
+                    backgroundColor: 'rgba(255, 92, 112, 0.12)',
+                    tension: 0.3,
+                    fill: true
+                }
+            ]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false
+        }
+    });
+
+    new Chart(document.getElementById('categoryChart'), {
+        type: 'doughnut',
+        data: {
+            labels: categoryLabels,
+            datasets: [{
+                data: categoryValues,
+                backgroundColor: [
+                    '#8b5cf6',
+                    '#36c995',
+                    '#ff5c70',
+                    '#fbbf24',
+                    '#38bdf8',
+                    '#f472b6'
+                ]
+            }]
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false
+        }
+    });
+</script>
+
+{% endblock %}

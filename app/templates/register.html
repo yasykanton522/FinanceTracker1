@@ -1,11 +1,51 @@
+<<<<<<< Updated upstream
 {% extends "base.html" %}
 {% block content %}
 <div class="row justify-content-center">
     <div class="col-md-5">
         <div class="card shadow-sm p-4 mt-5">
             <h3 class="text-center mb-4">Регистрация</h3>
+=======
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Регистрация — FinanceTracker</title>
+
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+
+<body class="auth-body">
+
+    <div class="auth-container">
+        <div class="auth-card">
+
+            <div class="auth-logo">
+                <span>Finance</span><span class="accent">Tracker</span>
+            </div>
+
+            <h1>Создать аккаунт</h1>
+
+            <p class="auth-subtitle">
+                Начните управлять своими финансами
+            </p>
+
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    {% for category, message in messages %}
+                        <div class="alert alert-{{ category }}">
+                            {{ message }}
+                        </div>
+                    {% endif %}
+                {% endif %}
+            {% endwith %}
+
+>>>>>>> Stashed changes
             <form method="POST">
                 {{ form.hidden_tag() }}
+<<<<<<< Updated upstream
                 <div class="mb-3">
                     {{ form.email.label(class="form-label") }}
                     {{ form.email(class="form-control") }}
@@ -17,6 +57,40 @@
                 <div class="mb-3">
                     {{ form.confirm_password.label(class="form-label") }}
                     {{ form.confirm_password(class="form-control") }}
+=======
+
+                <div class="auth-field">
+                    {{ form.email.label }}
+                    {{ form.email(
+                        id="email",
+                        placeholder="example@mail.com"
+                    ) }}
+                    {% for error in form.email.errors %}
+                        <div class="field-error">{{ error }}</div>
+                    {% endfor %}
+                </div>
+
+                <div class="auth-field">
+                    {{ form.password.label }}
+                    {{ form.password(
+                        id="password",
+                        placeholder="Придумайте пароль"
+                    ) }}
+                    {% for error in form.password.errors %}
+                        <div class="field-error">{{ error }}</div>
+                    {% endfor %}
+                </div>
+
+                <div class="auth-field">
+                    {{ form.confirm_password.label }}
+                    {{ form.confirm_password(
+                        id="confirm_password",
+                        placeholder="Повторите пароль"
+                    ) }}
+                    {% for error in form.confirm_password.errors %}
+                        <div class="field-error">{{ error }}</div>
+                    {% endfor %}
+>>>>>>> Stashed changes
                 </div>
                 <button type="submit" class="btn btn-primary w-100">Создать аккаунт</button>
             </form>

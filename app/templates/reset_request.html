@@ -1,16 +1,49 @@
 {% extends "base.html" %}
+
+{% block title %}Сброс пароля — FinanceTracker{% endblock %}
+{% block page_title %}Сброс пароля{% endblock %}
+
 {% block content %}
-<div class="row justify-content-center">
-    <div class="col-md-5">
-        <div class="card shadow-sm p-4 mt-5">
-            <h3 class="text-center mb-4">Сброс пароля</h3>
-            <form method="POST">
-                {{ form.hidden_tag() }}
-                <div class="mb-3">{{ form.email.label(class="form-label") }}{{ form.email(class="form-control") }}</div>
-                <button type="submit" class="btn btn-danger w-100">Сбросить</button>
-            </form>
-            <div class="text-center mt-3"><a href="{{ url_for('main.login') }}">Вспомнили пароль? Войти</a></div>
+
+{% macro field_errors(field) %}
+    {% if field.errors %}
+        <div class="field-errors">
+            {% for error in field.errors %}
+                <span class="field-error">{{ error }}</span>
+            {% endfor %}
         </div>
+    {% endif %}
+{% endmacro %}
+
+<div class="transaction-form-page">
+
+    <div class="transaction-form-header">
+        <h2>Сброс пароля</h2>
+        <p>Укажите email аккаунта для восстановления доступа</p>
     </div>
+
+    <div class="transaction-form-card">
+
+        <form method="POST">
+            {{ form.hidden_tag() }}
+
+            <div class="transaction-form-grid">
+                <div class="transaction-form-field full-width">
+                    {{ form.email.label }}
+                    {{ form.email(class="transaction-form-control", placeholder="example@mail.com") }}
+                    {{ field_errors(form.email) }}
+                </div>
+            </div>
+
+            <div class="transaction-form-actions">
+                <button type="submit" class="add-transaction-btn">Сбросить</button>
+                <a href="{{ url_for('main.login') }}" class="transaction-cancel-btn">Вспомнили пароль? Войти</a>
+            </div>
+
+        </form>
+
+    </div>
+
 </div>
+
 {% endblock %}
