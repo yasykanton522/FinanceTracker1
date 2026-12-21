@@ -1,26 +1,57 @@
 {% extends "base.html" %}
+
+{% block title %}Новый счёт — FinanceTracker{% endblock %}
+{% block page_title %}Новый счёт{% endblock %}
+
 {% block content %}
-<div class="row justify-content-center">
-    <div class="col-md-6">
-        <div class="card shadow-sm p-4 mt-5">
-            <h3 class="mb-4">Новый счет</h3>
-            <form method="POST">
-                {{ form.hidden_tag() }}
-                <div class="mb-3">
-                    {{ form.name.label(class="form-label") }}
-                    {{ form.name(class="form-control") }}
-                </div>
-                <div class="mb-3">
-                    {{ form.type.label(class="form-label") }}
-                    {{ form.type(class="form-select") }}
-                </div>
-                <div class="mb-3">
-                    {{ form.initial_balance.label(class="form-label") }}
-                    {{ form.initial_balance(class="form-control") }}
-                </div>
-                <button type="submit" class="btn btn-primary w-100">Сохранить</button>
-            </form>
+
+{% macro field_errors(field) %}
+    {% if field.errors %}
+        <div class="field-errors">
+            {% for error in field.errors %}
+                <span class="field-error">{{ error }}</span>
+            {% endfor %}
         </div>
+    {% endif %}
+{% endmacro %}
+
+
+    <div class="transaction-form-card">
+
+        <form method="POST">
+            {{ form.hidden_tag() }}
+
+            <div class="transaction-form-grid">
+
+                <div class="transaction-form-field full-width">
+                    {{ form.name.label }}
+                    {{ form.name(class="transaction-form-control", placeholder="Например, Основная карта") }}
+                    {{ field_errors(form.name) }}
+                </div>
+
+                <div class="transaction-form-field">
+                    {{ form.type.label }}
+                    {{ form.type(class="transaction-form-control") }}
+                    {{ field_errors(form.type) }}
+                </div>
+
+                <div class="transaction-form-field">
+                    {{ form.initial_balance.label }}
+                    {{ form.initial_balance(class="transaction-form-control", placeholder="0.00") }}
+                    {{ field_errors(form.initial_balance) }}
+                </div>
+
+            </div>
+
+            <div class="transaction-form-actions">
+                <button type="submit" class="add-transaction-btn">Сохранить</button>
+                <a href="{{ url_for('main.dashboard') }}" class="transaction-cancel-btn">Отмена</a>
+            </div>
+
+        </form>
+
     </div>
+
 </div>
+
 {% endblock %}

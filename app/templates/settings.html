@@ -1,4 +1,3 @@
-
 {% extends "base.html" %}
 
 {% block title %}Настройки — FinanceTracker{% endblock %}
@@ -11,58 +10,75 @@
     <div class="settings-section">
         <h2>Профиль пользователя</h2>
 
-        <div class="settings-field">
-            <label>Имя пользователя</label>
-            <input type="text" placeholder="Введите имя">
-        </div>
+        <form method="POST">
+            <input type="hidden" name="action" value="profile">
 
-        <div class="settings-field">
-            <label>Электронная почта</label>
-            <input type="email" placeholder="Введите email">
-        </div>
+            <div class="settings-field">
+                <label for="username">Имя пользователя</label>
+                <input
+                    id="username"
+                    name="username"
+                    type="text"
+                    value="{{ current_user.username or '' }}"
+                    placeholder="Введите имя"
+                >
+            </div>
 
-        <button class="settings-btn">Сохранить изменения</button>
+            <div class="settings-field">
+                <label for="email">Электронная почта</label>
+                <input
+                    id="email"
+                    name="email"
+                    type="email"
+                    value="{{ current_user.email or '' }}"
+                    placeholder="Введите email"
+                >
+            </div>
+
+            <button type="submit" class="settings-btn">Сохранить изменения</button>
+        </form>
     </div>
 
     <div class="settings-section">
         <h2>Настройки приложения</h2>
 
-        <div class="settings-option">
-            <div>
-                <strong>Валюта</strong>
-                <p>Основная валюта приложения</p>
+        <form method="POST">
+            <input type="hidden" name="action" value="preferences">
+
+            <div class="settings-option">
+                <div>
+                    <strong>Валюта</strong>
+                    <p>Основная валюта приложения</p>
+                </div>
+
+                <select name="currency">
+                    <option value="RUB">Российский рубль (₽)</option>
+                    <option value="USD">Доллар ($)</option>
+                    <option value="EUR">Евро (€)</option>
+                    <option value="BYN">Белорусский рубль (Br)</option>
+                </select>
             </div>
 
-            <select>
-                <option>Российский рубль (₽)</option>
-                <option>Доллар ($)</option>
-                <option>Евро (€)</option>
-                <option>Белорусский рубль (Br)</option>
-            </select>
-        </div>
+            <div class="settings-option">
+                <div>
+                    <strong>Тема оформления</strong>
+                    <p>Внешний вид приложения</p>
+                </div>
 
-        <div class="settings-option">
-            <div>
-                <strong>Тема оформления</strong>
-                <p>Внешний вид приложения</p>
+                <select name="theme">
+                    <option value="dark">Тёмная</option>
+                    <option value="light">Светлая</option>
+                </select>
             </div>
 
-            <select>
-                <option>Тёмная</option>
-                <option>Светлая</option>
-            </select>
-        </div>
+            <button type="submit" class="settings-btn">Сохранить настройки</button>
+        </form>
     </div>
 
     <div class="settings-section">
         <h2>Безопасность</h2>
-
-        <div class="settings-field">
-            <label>Новый пароль</label>
-            <input type="password" placeholder="Введите новый пароль">
-        </div>
-
-        <button class="settings-btn">Изменить пароль</button>
+        <p>Для смены пароля перейдите на форму подтверждения текущего пароля.</p>
+        <a href="{{ url_for('main.change_password') }}" class="settings-btn">Изменить пароль</a>
     </div>
 
 </div>

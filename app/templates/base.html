@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -23,15 +22,15 @@
             </div>
 
             <nav class="navigation">
-                <a href="/dashboard" class="nav-link">Главная</a>
-                <a href="/transactions" class="nav-link">Операции</a>
-                <a href="/budgets" class="nav-link">Бюджеты</a>
-                <a href="/analytics" class="nav-link">Аналитика</a>
+                <a href="{{ url_for('main.dashboard') }}" class="nav-link {% if request.endpoint == 'main.dashboard' %}active{% endif %}">Главная</a>
+                <a href="{{ url_for('main.transactions') }}" class="nav-link {% if request.endpoint == 'main.transactions' %}active{% endif %}">Операции</a>
+                <a href="{{ url_for('main.budgets') }}" class="nav-link {% if request.endpoint == 'main.budgets' %}active{% endif %}">Бюджеты</a>
+                <a href="{{ url_for('main.analytics') }}" class="nav-link {% if request.endpoint == 'main.analytics' %}active{% endif %}">Аналитика</a>
             </nav>
 
             <div class="sidebar-bottom">
 
-                <a href="/settings" class="nav-link">Настройки</a>
+                <a href="{{ url_for('main.settings') }}" class="nav-link {% if request.endpoint == 'main.settings' %}active{% endif %}">Настройки</a>
 
                 <div class="user-profile">
                     <div class="user-avatar">U</div>

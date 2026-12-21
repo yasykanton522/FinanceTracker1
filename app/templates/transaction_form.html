@@ -1,4 +1,3 @@
-
 {% extends "base.html" %}
 
 {% block title %}Добавить операцию — FinanceTracker{% endblock %}
@@ -6,10 +5,19 @@
 
 {% block content %}
 
+{% macro field_errors(field) %}
+    {% if field.errors %}
+        <div class="field-errors">
+            {% for error in field.errors %}
+                <span class="field-error">{{ error }}</span>
+            {% endfor %}
+        </div>
+    {% endif %}
+{% endmacro %}
+
 <div class="transaction-form-page">
 
     <div class="transaction-form-header">
-        <h2>Новая операция</h2>
         <p>Заполните информацию о доходе или расходе</p>
     </div>
 
@@ -23,31 +31,37 @@
                 <div class="transaction-form-field">
                     {{ form.kind.label }}
                     {{ form.kind(class="transaction-form-control") }}
+                    {{ field_errors(form.kind) }}
                 </div>
 
                 <div class="transaction-form-field">
                     {{ form.account_id.label }}
                     {{ form.account_id(class="transaction-form-control") }}
+                    {{ field_errors(form.account_id) }}
                 </div>
 
                 <div class="transaction-form-field">
                     {{ form.category_id.label }}
                     {{ form.category_id(class="transaction-form-control") }}
+                    {{ field_errors(form.category_id) }}
                 </div>
 
                 <div class="transaction-form-field">
                     {{ form.amount.label }}
                     {{ form.amount(class="transaction-form-control", placeholder="0.00") }}
+                    {{ field_errors(form.amount) }}
                 </div>
 
                 <div class="transaction-form-field full-width">
                     {{ form.date.label }}
                     {{ form.date(class="transaction-form-control") }}
+                    {{ field_errors(form.date) }}
                 </div>
 
                 <div class="transaction-form-field full-width">
                     {{ form.comment.label }}
                     {{ form.comment(class="transaction-form-control", placeholder="Например, покупка продуктов") }}
+                    {{ field_errors(form.comment) }}
                 </div>
 
             </div>
