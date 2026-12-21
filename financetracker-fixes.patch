@@ -1,0 +1,5456 @@
+From faddb7ff6ac563fa75c144016b13a67336f825d8 Mon Sep 17 00:00:00 2001
+From: Claude <claude@anthropic.com>
+Date: Sun, 20 Dec 2026 21:30:18 +0000
+Subject: [PATCH 1/7] =?UTF-8?q?=D0=98=D0=B7=D0=BE=D0=BB=D0=B8=D1=80=D0=BE?=
+ =?UTF-8?q?=D0=B2=D0=B0=D1=82=D1=8C=20=D1=82=D0=B5=D1=81=D1=82=D1=8B=20?=
+ =?UTF-8?q?=D0=BE=D1=82=20=D1=80=D0=B0=D0=B1=D0=BE=D1=87=D0=B5=D0=B9=20?=
+ =?UTF-8?q?=D0=91=D0=94,=20=D0=B2=D0=BA=D0=BB=D1=8E=D1=87=D0=B8=D1=82?=
+ =?UTF-8?q?=D1=8C=20CSRF-=D0=B7=D0=B0=D1=89=D0=B8=D1=82=D1=83,=20=D1=83?=
+ =?UTF-8?q?=D0=B1=D1=80=D0=B0=D1=82=D1=8C=20=D0=BC=D1=91=D1=80=D1=82=D0=B2?=
+ =?UTF-8?q?=D1=8B=D0=B9=20=D0=BF=D0=B0=D0=BA=D0=B5=D1=82=20services?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- тесты теперь создают приложение с TestConfig (SQLite в памяти); раньше
+  URI подменялся после init_app, и pytest выполнял drop_all в рабочей БД
+- подключён CSRFProtect (раньше POST-маршруты вроде удаления не были защищены)
+- lower() в SQLite понимает кириллицу, чтобы поиск не зависел от регистра
+- удалён app/services: дубликат create_app со сломанными импортами и пустой файл
+---
+ app/__init__.py                 | 12 ++++++-----
+ app/extensions.py               | 28 ++++++++++++++++++++++---
+ app/services/__init__.py        | 27 -------------------------
+ app/services/finance.py         |  1 -
+ app/templates/transactions.html |  1 +
+ config.py                       | 23 ++++++++++++++++++++-
+ tests/conftest.py               | 36 ++++++++++++++++++++++++---------
+ 7 files changed, 81 insertions(+), 47 deletions(-)
+ delete mode 100644 app/services/__init__.py
+ delete mode 100644 app/services/finance.py
+
+diff --git a/app/__init__.py b/app/__init__.py
+index d10eb4c..034c670 100644
+--- a/app/__init__.py
++++ b/app/__init__.py
+@@ -1,7 +1,8 @@
+-
+ from flask import Flask
++
+ from config import Config
+-from .extensions import db, migrate, login_manager, mail
++
++from .extensions import csrf, db, login_manager, mail, migrate
+ 
+ 
+ def create_app(config_class=Config):
+@@ -12,14 +13,15 @@ def create_app(config_class=Config):
+     migrate.init_app(app, db)
+     login_manager.init_app(app)
+     mail.init_app(app)
++    csrf.init_app(app)
+ 
+     login_manager.login_view = "main.login"
+     login_manager.login_message = "Войдите, чтобы открыть эту страницу."
++    login_manager.login_message_category = "warning"
+ 
+-    from . import models
+-    from . import finance_models
+-
++    from . import finance_models, models  # noqa: F401  (регистрируют таблицы)
+     from .routes import main_bp
++
+     app.register_blueprint(main_bp)
+ 
+     return app
+diff --git a/app/extensions.py b/app/extensions.py
+index a3e40b2..27b5163 100644
+--- a/app/extensions.py
++++ b/app/extensions.py
+@@ -1,9 +1,31 @@
+-from flask_sqlalchemy import SQLAlchemy
+-from flask_migrate import Migrate
++import sqlite3
++
+ from flask_login import LoginManager
+ from flask_mail import Mail
++from flask_migrate import Migrate
++from flask_sqlalchemy import SQLAlchemy
++from flask_wtf.csrf import CSRFProtect
++from sqlalchemy import event
++from sqlalchemy.engine import Engine
+ 
+ db = SQLAlchemy()
+ migrate = Migrate()
+ login_manager = LoginManager()
+-mail = Mail()
+\ No newline at end of file
++mail = Mail()
++csrf = CSRFProtect()
++
++
++@event.listens_for(Engine, "connect")
++def _sqlite_unicode_lower(dbapi_connection, connection_record):
++    """SQLite по умолчанию приводит к нижнему регистру только ASCII.
++
++    Из-за этого поиск «продукты» не находил «Продукты». Подменяем lower()
++    на версию, которая понимает кириллицу (в PostgreSQL это работает само).
++    """
++    if isinstance(dbapi_connection, sqlite3.Connection):
++        dbapi_connection.create_function(
++            "lower",
++            1,
++            lambda value: value.lower() if isinstance(value, str) else value,
++            deterministic=True,
++        )
+diff --git a/app/services/__init__.py b/app/services/__init__.py
+deleted file mode 100644
+index a3a1069..0000000
+--- a/app/services/__init__.py
++++ /dev/null
+@@ -1,27 +0,0 @@
+-
+-from flask import Flask
+-from config import Config
+-from .extensions import db, migrate, login_manager, mail
+-
+-
+-def create_app(config_class=Config):
+-    app = Flask(__name__)
+-    app.config.from_object(config_class)
+-
+-    db.init_app(app)
+-    migrate.init_app(app, db)
+-    login_manager.init_app(app)
+-    mail.init_app(app)
+-
+-    login_manager.login_view = "main.login"
+-    login_manager.login_message = "Войдите, чтобы открыть эту страницу."
+-
+-    # Загружаем все модели до регистрации маршрутов
+-    from . import models
+-    from . import finance_models
+-
+-    # Подключаем маршруты
+-    from .routes import main_bp
+-    app.register_blueprint(main_bp)
+-
+-    return app
+diff --git a/app/services/finance.py b/app/services/finance.py
+deleted file mode 100644
+index 991aa1a..0000000
+--- a/app/services/finance.py
++++ /dev/null
+@@ -1 +0,0 @@
+-    
+\ No newline at end of file
+diff --git a/app/templates/transactions.html b/app/templates/transactions.html
+index 922a402..9c55b23 100644
+--- a/app/templates/transactions.html
++++ b/app/templates/transactions.html
+@@ -128,6 +128,7 @@
+                 <form method="POST"
+                       action="{{ url_for('main.delete_transaction', transaction_id=transaction.id) }}"
+                       onsubmit="return confirm('Удалить эту операцию?');">
++                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+ 
+                     <button type="submit" class="delete-transaction-btn">
+                         Удалить
+diff --git a/config.py b/config.py
+index 7196e30..18d101e 100644
+--- a/config.py
++++ b/config.py
+@@ -9,7 +9,28 @@ class Config:
+     SQLALCHEMY_DATABASE_URI = os.environ.get("DATABASE_URL", "sqlite:///app.db")
+     SQLALCHEMY_TRACK_MODIFICATIONS = False
+ 
++    # Почта (сброс пароля). По умолчанию письма не отправляются, а ссылка
++    # пишется в лог приложения. Для реальной отправки задайте
++    # MAIL_SUPPRESS_SEND=0 и параметры SMTP-сервера.
+     MAIL_SERVER = os.environ.get("MAIL_SERVER", "localhost")
+     MAIL_PORT = int(os.environ.get("MAIL_PORT", 25))
++    MAIL_USE_TLS = bool(int(os.environ.get("MAIL_USE_TLS", 0)))
++    MAIL_USERNAME = os.environ.get("MAIL_USERNAME")
++    MAIL_PASSWORD = os.environ.get("MAIL_PASSWORD")
+     MAIL_SUPPRESS_SEND = bool(int(os.environ.get("MAIL_SUPPRESS_SEND", 1)))
+-    MAIL_DEFAULT_SENDER = "noreply@finance-tracker.local"   
+\ No newline at end of file
++    MAIL_DEFAULT_SENDER = os.environ.get(
++        "MAIL_DEFAULT_SENDER", "noreply@finance-tracker.local"
++    )
++
++    PASSWORD_RESET_MAX_AGE = 1800  # секунд (30 минут)
++    TRANSACTIONS_PER_PAGE = 10
++
++
++class TestConfig(Config):
++    """Конфигурация для тестов: отдельная БД в памяти, не трогает рабочую."""
++
++    TESTING = True
++    SECRET_KEY = "test-secret-key"
++    SQLALCHEMY_DATABASE_URI = "sqlite:///:memory:"
++    WTF_CSRF_ENABLED = False
++    MAIL_SUPPRESS_SEND = True
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 59f4dc3..618384d 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -1,26 +1,42 @@
+ import pytest
++
+ from app import create_app
+ from app.extensions import db as _db
++from config import TestConfig
++
+ 
+ @pytest.fixture
+ def app():
+-    # Создаем приложение с тестовой конфигурацией
+-    app = create_app()
+-    app.config.update({
+-        "TESTING": True,
+-        "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:", # База в оперативной памяти
+-        "WTF_CSRF_ENABLED": False, # Отключаем CSRF для удобства тестов форм
+-    })
++    # Тестовая конфигурация передаётся в create_app, чтобы engine сразу
++    # создавался для БД в памяти и тесты не трогали рабочую базу.
++    app = create_app(TestConfig)
+ 
+     with app.app_context():
+-        _db.create_all() # Создаем таблицы
++        _db.create_all()
+         yield app
+-        _db.drop_all() # Удаляем после тестов
++        _db.session.remove()
++        _db.drop_all()
++
+ 
+ @pytest.fixture
+ def client(app):
+     return app.test_client()
+ 
++
+ @pytest.fixture
+ def runner(app):
+-    return app.test_cli_runner()
+\ No newline at end of file
++    return app.test_cli_runner()
++
++
++@pytest.fixture
++def auth(client):
++    """Хелпер: регистрирует пользователя и входит под ним."""
++
++    def _login(email="user@example.com", password="password123"):
++        client.post(
++            "/register",
++            data={"email": email, "password": password, "confirm_password": password},
++        )
++        return client.post("/login", data={"email": email, "password": password})
++
++    return _login
+-- 
+2.43.0
+
+
+From 30ea63bca3d734ff1b98adb280b6dff8332f0010 Mon Sep 17 00:00:00 2001
+From: Claude <claude@anthropic.com>
+Date: Sun, 20 Dec 2026 21:33:11 +0000
+Subject: [PATCH 2/7] =?UTF-8?q?=D0=98=D1=81=D0=BF=D1=80=D0=B0=D0=B2=D0=B8?=
+ =?UTF-8?q?=D1=82=D1=8C=20=D0=B0=D1=83=D1=82=D0=B5=D0=BD=D1=82=D0=B8=D1=84?=
+ =?UTF-8?q?=D0=B8=D0=BA=D0=B0=D1=86=D0=B8=D1=8E:=20=D1=82=D0=BE=D0=BA?=
+ =?UTF-8?q?=D0=B5=D0=BD=D1=8B=20=D1=81=D0=B1=D1=80=D0=BE=D1=81=D0=B0=20?=
+ =?UTF-8?q?=D0=BF=D0=B0=D1=80=D0=BE=D0=BB=D1=8F,=20=D0=BF=D0=B8=D1=81?=
+ =?UTF-8?q?=D1=8C=D0=BC=D0=B0,=20=D1=81=D0=BE=D0=BE=D0=B1=D1=89=D0=B5?=
+ =?UTF-8?q?=D0=BD=D0=B8=D1=8F=20=D0=BE=D0=B1=20=D0=BE=D1=88=D0=B8=D0=B1?=
+ =?UTF-8?q?=D0=BA=D0=B0=D1=85?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- токен сброса подписывается настоящим SECRET_KEY (был литерал 'SECRET_KEY'),
+  одноразовый (привязан к хешу пароля) и живёт 30 минут
+- сброс отправляет письмо через Flask-Mail; при MAIL_SUPPRESS_SEND=1 ссылка
+  пишется в лог; ответ не раскрывает, существует ли email
+- email нормализуется (регистр), защита от гонки при регистрации
+- редирект после входа на ?next= только на страницы этого же сайта
+- выход только через POST с CSRF-токеном
+- страницы входа/регистрации теперь показывают flash-сообщения и ошибки полей
+- общий шаблон auth_base.html вместо трёх копий <head>
+- Bootstrap 5 подключён ко всем страницам
+- на главной показывается текущий баланс счетов, а не начальный
+- можно добавлять и удалять категории
+- страница настроек показывает реальные данные вместо нерабочих заглушек
+---
+ app/auth.py                        |  81 +++++
+ app/forms.py                       | 226 ++++++++++---
+ app/routes.py                      | 519 +++++++++++++++--------------
+ app/static/css/style.css           |  41 +++
+ app/static/js/main.js              |   2 +-
+ app/templates/_macros.html         |  60 ++++
+ app/templates/auth_base.html       |  35 ++
+ app/templates/base.html            |  46 +--
+ app/templates/change_password.html |  90 ++---
+ app/templates/create_account.html  |  42 +--
+ app/templates/dashboard.html       |  38 ++-
+ app/templates/login.html           |  79 ++---
+ app/templates/register.html        |  84 +----
+ app/templates/reset_request.html   |  32 +-
+ app/templates/reset_token.html     |  31 +-
+ app/templates/settings.html        |  52 +--
+ app/transaction.py                 |  56 ++--
+ tests/test_accounts.py             | 134 ++++++--
+ tests/test_auth.py                 | 215 +++++++++++-
+ 19 files changed, 1162 insertions(+), 701 deletions(-)
+ create mode 100644 app/auth.py
+ create mode 100644 app/templates/_macros.html
+ create mode 100644 app/templates/auth_base.html
+
+diff --git a/app/auth.py b/app/auth.py
+new file mode 100644
+index 0000000..6611062
+--- /dev/null
++++ b/app/auth.py
+@@ -0,0 +1,81 @@
++"""Вспомогательные функции аутентификации: токены сброса пароля и письма."""
++
++from urllib.parse import urljoin, urlparse
++
++from flask import current_app, request, url_for
++from flask_mail import Message
++from itsdangerous import BadSignature, URLSafeTimedSerializer
++
++from .extensions import db, mail
++from .models import User
++
++RESET_SALT = "password-reset-salt"
++
++
++def _serializer():
++    # Подписываем токен настоящим SECRET_KEY приложения (раньше здесь была
++    # строка-литерал 'SECRET_KEY', то есть токены мог подделать кто угодно).
++    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"])
++
++
++def generate_reset_token(user):
++    # В токен входит «хвост» хеша пароля: после смены пароля старая ссылка
++    # перестаёт работать, то есть токен одноразовый.
++    return _serializer().dumps(
++        {"id": user.id, "ph": user.password_hash[-12:]}, salt=RESET_SALT
++    )
++
++
++def verify_reset_token(token):
++    max_age = current_app.config["PASSWORD_RESET_MAX_AGE"]
++    try:
++        data = _serializer().loads(token, salt=RESET_SALT, max_age=max_age)
++    except BadSignature:  # включает SignatureExpired
++        return None
++
++    if not isinstance(data, dict):
++        return None
++
++    user = db.session.get(User, data.get("id"))
++    if user is None or user.password_hash[-12:] != data.get("ph"):
++        return None
++    return user
++
++
++def send_reset_email(user):
++    token = generate_reset_token(user)
++    reset_url = url_for("main.reset_token", token=token, _external=True)
++
++    message = Message(
++        subject="Сброс пароля — FinanceTracker",
++        recipients=[user.email],
++        body=(
++            "Вы запросили сброс пароля в FinanceTracker.\n\n"
++            f"Перейдите по ссылке, чтобы задать новый пароль:\n{reset_url}\n\n"
++            "Ссылка действует 30 минут. Если вы не запрашивали сброс, "
++            "просто проигнорируйте это письмо."
++        ),
++    )
++
++    if current_app.config.get("MAIL_SUPPRESS_SEND"):
++        # Режим разработки: SMTP не настроен, показываем ссылку в логе.
++        current_app.logger.warning(
++            "MAIL_SUPPRESS_SEND=1, письмо не отправлено. "
++            "Ссылка для сброса пароля (%s): %s",
++            user.email,
++            reset_url,
++        )
++
++    try:
++        mail.send(message)
++    except Exception:  # SMTP недоступен и т.п. — пользователю не раскрываем
++        current_app.logger.exception("Не удалось отправить письмо для сброса пароля")
++
++
++def is_safe_redirect_url(target):
++    """Разрешаем редирект только на страницы этого же сайта (защита от open redirect)."""
++    if not target:
++        return False
++    host_url = urlparse(request.host_url)
++    redirect_url = urlparse(urljoin(request.host_url, target))
++    return redirect_url.scheme in ("http", "https") and host_url.netloc == redirect_url.netloc
+diff --git a/app/forms.py b/app/forms.py
+index 267c44f..cff0942 100644
+--- a/app/forms.py
++++ b/app/forms.py
+@@ -1,73 +1,205 @@
++from datetime import date
++
+ from flask_wtf import FlaskForm
+-from wtforms.validators import DataRequired, Email, Length, EqualTo
+-from wtforms import StringField, PasswordField, SelectField, DecimalField, SubmitField, DateTimeLocalField
++from flask_wtf.file import FileAllowed, FileField, FileRequired
++from wtforms import (
++    DateTimeLocalField,
++    DecimalField,
++    IntegerField,
++    PasswordField,
++    StringField,
++    SubmitField,
++)
++from wtforms.fields import SelectChoice, SelectField
++from wtforms.validators import (
++    DataRequired,
++    Email,
++    EqualTo,
++    InputRequired,
++    Length,
++    NumberRange,
++    Optional,
++    ValidationError,
++)
++
++MAX_AMOUNT = 9_999_999_999.99  # предел для Numeric(12, 2)
++
++MONTHS = [
++    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
++    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
++]
++
++
++def normalize_email(value):
++    return value.strip().lower() if isinstance(value, str) else value
++
++
++def max_two_decimals(form, field):
++    """Сумма — не больше двух знаков после запятой."""
++    value = field.data
++    if value is not None and value.is_finite():
++        if value.normalize().as_tuple().exponent < -2:
++            raise ValidationError("Не более двух знаков после запятой.")
++
++
++def month_choices():
++    return [SelectChoice(i, name) for i, name in enumerate(MONTHS, start=1)]
++
++
++# --- Аутентификация -------------------------------------------------------
+ 
+ class RegisterForm(FlaskForm):
+-    email = StringField('Email', validators=[DataRequired(), Email()])
+-    password = PasswordField('Пароль', validators=[DataRequired(), Length(min=6)])
+-    confirm_password = PasswordField('Повторите пароль', validators=[DataRequired(), EqualTo('password')])
+-    submit = SubmitField('Зарегистрироваться')
++    email = StringField(
++        "Email",
++        filters=[normalize_email],
++        validators=[DataRequired(), Email(message="Введите корректный email."), Length(max=120)],
++    )
++    password = PasswordField(
++        "Пароль",
++        validators=[DataRequired(), Length(min=6, message="Пароль — минимум 6 символов.")],
++    )
++    confirm_password = PasswordField(
++        "Повторите пароль",
++        validators=[DataRequired(), EqualTo("password", message="Пароли не совпадают.")],
++    )
++    submit = SubmitField("Зарегистрироваться")
++
+ 
+ class LoginForm(FlaskForm):
+-    email = StringField('Email', validators=[DataRequired(), Email()])
+-    password = PasswordField('Пароль', validators=[DataRequired()])
+-    submit = SubmitField('Войти')
++    email = StringField(
++        "Email",
++        filters=[normalize_email],
++        validators=[DataRequired(), Email(message="Введите корректный email.")],
++    )
++    password = PasswordField("Пароль", validators=[DataRequired()])
++    submit = SubmitField("Войти")
+ 
+-class AccountForm(FlaskForm):
+-    name = StringField('Название счета', validators=[DataRequired(), Length(max=80)])
+-    type = SelectField('Тип', choices=[('card', 'Карта'), ('cash', 'Наличные')])
+-    initial_balance = DecimalField('Начальный баланс', default=0)
+-    submit = SubmitField('Сохранить')
+ 
+ class ChangePasswordForm(FlaskForm):
+-    old_password = PasswordField('Старый пароль', validators=[DataRequired()])
+-    new_password = PasswordField('Новый пароль', validators=[DataRequired(), Length(min=6)])
+-    confirm_password = PasswordField('Повторите новый пароль', validators=[DataRequired(), EqualTo('new_password')])
+-    submit = SubmitField('Сменить пароль')
++    old_password = PasswordField("Старый пароль", validators=[DataRequired()])
++    new_password = PasswordField(
++        "Новый пароль",
++        validators=[DataRequired(), Length(min=6, message="Пароль — минимум 6 символов.")],
++    )
++    confirm_password = PasswordField(
++        "Повторите новый пароль",
++        validators=[DataRequired(), EqualTo("new_password", message="Пароли не совпадают.")],
++    )
++    submit = SubmitField("Сменить пароль")
++
+ 
+ class RequestResetForm(FlaskForm):
+-    email = StringField('Email', validators=[DataRequired(), Email()])
+-    submit = SubmitField('Запросить сброс пароля')
++    email = StringField(
++        "Email",
++        filters=[normalize_email],
++        validators=[DataRequired(), Email(message="Введите корректный email.")],
++    )
++    submit = SubmitField("Запросить сброс пароля")
++
+ 
+ class ResetPasswordForm(FlaskForm):
+-    new_password = PasswordField('Новый пароль', validators=[DataRequired(), Length(min=6)])
+-    confirm_password = PasswordField('Повторите новый пароль', validators=[DataRequired(), EqualTo('new_password')])
+-    submit = SubmitField('Сбросить пароль')
++    new_password = PasswordField(
++        "Новый пароль",
++        validators=[DataRequired(), Length(min=6, message="Пароль — минимум 6 символов.")],
++    )
++    confirm_password = PasswordField(
++        "Повторите новый пароль",
++        validators=[DataRequired(), EqualTo("new_password", message="Пароли не совпадают.")],
++    )
++    submit = SubmitField("Сбросить пароль")
+ 
+-class TransactionForm(FlaskForm):
+-    kind = SelectField(
+-        'Тип операции',
+-        choices=[
+-            ('income', 'Доход'),
+-            ('expense', 'Расход')
++
++# --- Счета и категории ----------------------------------------------------
++
++class AccountForm(FlaskForm):
++    name = StringField(
++        "Название счёта",
++        filters=[lambda v: v.strip() if isinstance(v, str) else v],
++        validators=[DataRequired(), Length(max=80)],
++    )
++    type = SelectField(
++        "Тип",
++        choices=[SelectChoice("card", "Карта"), SelectChoice("cash", "Наличные")],
++    )
++    initial_balance = DecimalField(
++        "Начальный баланс",
++        default=0,
++        validators=[
++            InputRequired(message="Укажите начальный баланс."),
++            NumberRange(min=-MAX_AMOUNT, max=MAX_AMOUNT, message="Недопустимое значение."),
++            max_two_decimals,
+         ],
+-        validators=[DataRequired()]
+     )
++    submit = SubmitField("Сохранить")
+ 
+-    account_id = SelectField(
+-        'Счёт',
+-        coerce=int,
+-        validators=[DataRequired()]
+-    )
+ 
+-    category_id = SelectField(
+-        'Категория',
+-        coerce=int,
+-        validators=[DataRequired()]
++class CategoryForm(FlaskForm):
++    name = StringField(
++        "Название категории",
++        filters=[lambda v: v.strip() if isinstance(v, str) else v],
++        validators=[DataRequired(), Length(max=80)],
+     )
++    kind = SelectField(
++        "Тип",
++        choices=[SelectChoice("expense", "Расход"), SelectChoice("income", "Доход")],
++    )
++    submit = SubmitField("Добавить категорию")
++
+ 
++# --- Операции -------------------------------------------------------------
++
++class TransactionForm(FlaskForm):
++    kind = SelectField(
++        "Тип операции",
++        choices=[SelectChoice("income", "Доход"), SelectChoice("expense", "Расход")],
++        validators=[DataRequired()],
++    )
++    account_id = SelectField("Счёт", coerce=int, validators=[DataRequired()])
++    category_id = SelectField("Категория", coerce=int, validators=[DataRequired()])
+     amount = DecimalField(
+-        'Сумма',
++        "Сумма",
+         places=2,
+-        validators=[DataRequired()]
++        validators=[
++            InputRequired(message="Укажите сумму."),
++            NumberRange(min=0.01, max=MAX_AMOUNT, message="Сумма должна быть от 0.01 до 9 999 999 999.99."),
++            max_two_decimals,
++        ],
+     )
+-
+     date = DateTimeLocalField(
+-        'Дата и время',
+-        format='%Y-%m-%dT%H:%M',
+-        validators=[DataRequired()]
++        "Дата и время",
++        format="%Y-%m-%dT%H:%M",
++        validators=[DataRequired(message="Укажите дату и время.")],
++    )
++    comment = StringField("Комментарий", validators=[Optional(), Length(max=255)])
++    submit = SubmitField("Добавить операцию")
++
++
++class ImportCSVForm(FlaskForm):
++    account_id = SelectField("Счёт", coerce=int, validators=[DataRequired()])
++    file = FileField(
++        "CSV-файл",
++        validators=[FileRequired("Выберите файл."), FileAllowed(["csv"], "Нужен файл .csv")],
+     )
++    submit = SubmitField("Импортировать")
+ 
+-    comment = StringField('Комментарий')
+ 
+-    submit = SubmitField('Добавить операцию')
+\ No newline at end of file
++# --- Бюджеты --------------------------------------------------------------
++
++class BudgetForm(FlaskForm):
++    category_id = SelectField("Категория расходов", coerce=int, validators=[DataRequired()])
++    amount = DecimalField(
++        "Лимит",
++        places=2,
++        validators=[
++            InputRequired(message="Укажите лимит."),
++            NumberRange(min=0.01, max=MAX_AMOUNT, message="Лимит должен быть от 0.01 до 9 999 999 999.99."),
++            max_two_decimals,
++        ],
++    )
++    month = SelectField("Месяц", coerce=int, choices=month_choices())
++    year = IntegerField(
++        "Год",
++        default=lambda: date.today().year,
++        validators=[InputRequired(), NumberRange(min=2000, max=2100, message="Год от 2000 до 2100.")],
++    )
++    submit = SubmitField("Сохранить лимит")
+diff --git a/app/routes.py b/app/routes.py
+index 9874c35..164f9f3 100644
+--- a/app/routes.py
++++ b/app/routes.py
+@@ -1,149 +1,302 @@
+-from flask import render_template, redirect, url_for, flash, request
+-from app.forms import ChangePasswordForm, RequestResetForm, ResetPasswordForm
+-from itsdangerous import URLSafeTimedSerializer
+-from app.transaction import get_transactions
+-from flask import Blueprint, render_template, redirect, url_for, flash
+-from flask_login import login_user, logout_user, login_required, current_user
+-from app.extensions import db
+-from app.models import User, Account, Category
+-from app.forms import RegisterForm, LoginForm, AccountForm, TransactionForm
+-from app.budgets import get_budgets, get_budget_status
++from datetime import date
++from decimal import Decimal
++
++from flask import (
++    Blueprint,
++    flash,
++    redirect,
++    render_template,
++    request,
++    url_for,
++)
++from flask_login import current_user, login_required, login_user, logout_user
++from sqlalchemy.exc import IntegrityError
++
+ from app.analytics import (
+-    get_monthly_summary,
+     get_category_expenses,
+-    get_dashboard_summary
++    get_dashboard_summary,
++    get_monthly_summary,
+ )
+-from datetime import date
+-from app.transaction import add_transaction, get_transactions
+-from app.models import Account, Category
+-from app.finance_models import Transaction
++from app.auth import is_safe_redirect_url, send_reset_email, verify_reset_token
++from app.budgets import get_budget_status, get_budgets
++from app.extensions import db
++from app.finance_models import BudgetLimit, Transaction
++from app.forms import (
++    AccountForm,
++    CategoryForm,
++    ChangePasswordForm,
++    LoginForm,
++    RegisterForm,
++    RequestResetForm,
++    ResetPasswordForm,
++    TransactionForm,
++)
++from app.models import Account, Category, User
++from app.transaction import add_transaction, get_account_balances, get_transactions
++
++main_bp = Blueprint("main", __name__)
+ 
++DEFAULT_CATEGORIES = [
++    ("Еда", Category.KIND_EXPENSE),
++    ("Транспорт", Category.KIND_EXPENSE),
++    ("Зарплата", Category.KIND_INCOME),
++]
+ 
+-main_bp = Blueprint('main', __name__)
+ 
+-@main_bp.route('/')
++@main_bp.app_template_filter("money")
++def money_filter(value):
++    """1234567.5 -> '1 234 567.50'"""
++    try:
++        return f"{Decimal(str(value)):,.2f}".replace(",", " ")
++    except Exception:
++        return value
++
++
++@main_bp.route("/")
+ def index():
+     if current_user.is_authenticated:
+-        return redirect(url_for('main.dashboard'))
+-    return redirect(url_for('main.login'))
++        return redirect(url_for("main.dashboard"))
++    return redirect(url_for("main.login"))
+ 
+-# --- РЕГИСТРАЦИЯ ---
+-@main_bp.route('/register', methods=['GET', 'POST'])
++
++# --- РЕГИСТРАЦИЯ ---------------------------------------------------------
++@main_bp.route("/register", methods=["GET", "POST"])
+ def register():
+     if current_user.is_authenticated:
+-        return redirect(url_for('main.dashboard'))
+-    
++        return redirect(url_for("main.dashboard"))
++
+     form = RegisterForm()
+     if form.validate_on_submit():
+         if User.query.filter_by(email=form.email.data).first():
+-            flash('Этот email уже занят', 'danger')
+-            return redirect(url_for('main.register'))
+-        
+-        new_user = User(email=form.email.data)
+-        new_user.set_password(form.password.data)
+-        db.session.add(new_user)
+-        db.session.commit()
+-        
+-        # Автосоздание базовых категорий
+-        defaults = [('Еда', 'expense'), ('Транспорт', 'expense'), ('Зарплата', 'income')]
+-        for name, kind in defaults:
+-            db.session.add(Category(user_id=new_user.id, name=name, kind=kind))
+-        db.session.commit()
+-        
+-        flash('Регистрация успешна! Теперь войдите.', 'success')
+-        return redirect(url_for('main.login'))
+-        
+-    return render_template('register.html', form=form)
+-
+-# --- ВХОД ---
+-@main_bp.route('/login', methods=['GET', 'POST'])
++            flash("Этот email уже занят.", "danger")
++            return render_template("register.html", form=form)
++
++        user = User(email=form.email.data)
++        user.set_password(form.password.data)
++        db.session.add(user)
++
++        try:
++            db.session.flush()  # получаем user.id, не завершая транзакцию
++            for name, kind in DEFAULT_CATEGORIES:
++                db.session.add(Category(user_id=user.id, name=name, kind=kind))
++            db.session.commit()
++        except IntegrityError:  # гонка: тот же email зарегистрировали параллельно
++            db.session.rollback()
++            flash("Этот email уже занят.", "danger")
++            return render_template("register.html", form=form)
++
++        flash("Регистрация успешна! Теперь войдите.", "success")
++        return redirect(url_for("main.login"))
++
++    return render_template("register.html", form=form)
++
++
++# --- ВХОД / ВЫХОД ---------------------------------------------------------
++@main_bp.route("/login", methods=["GET", "POST"])
+ def login():
+     if current_user.is_authenticated:
+-        return redirect(url_for('main.dashboard'))
+-        
++        return redirect(url_for("main.dashboard"))
++
+     form = LoginForm()
+     if form.validate_on_submit():
+         user = User.query.filter_by(email=form.email.data).first()
+         if user and user.check_password(form.password.data):
+             login_user(user)
+-            return redirect(url_for('main.dashboard'))
+-        else:
+-            flash('Неверный email или пароль', 'danger')
+-            
+-    return render_template('login.html', form=form)
++            next_url = request.args.get("next")
++            if is_safe_redirect_url(next_url):
++                return redirect(next_url)
++            return redirect(url_for("main.dashboard"))
++
++        flash("Неверный email или пароль.", "danger")
++
++    return render_template("login.html", form=form)
++
+ 
+-# --- ВЫХОД ---
+-@main_bp.route('/logout')
++@main_bp.route("/logout", methods=["POST"])
+ @login_required
+ def logout():
+     logout_user()
+-    flash('Вы вышли из системы', 'info')
+-    return redirect(url_for('main.login'))
++    flash("Вы вышли из системы.", "info")
++    return redirect(url_for("main.login"))
++
++
++# --- СБРОС И СМЕНА ПАРОЛЯ -------------------------------------------------
++@main_bp.route("/reset-password", methods=["GET", "POST"])
++def reset_request():
++    if current_user.is_authenticated:
++        return redirect(url_for("main.dashboard"))
++
++    form = RequestResetForm()
++    if form.validate_on_submit():
++        user = User.query.filter_by(email=form.email.data).first()
++        if user:
++            send_reset_email(user)
++        # Ответ одинаковый, чтобы нельзя было узнать, зарегистрирован ли email.
++        flash(
++            "Если аккаунт с таким email существует, мы отправили на него "
++            "ссылку для сброса пароля.",
++            "info",
++        )
++        return redirect(url_for("main.login"))
+ 
+-# --- ЛИЧНЫЙ КАБИНЕТ (Счета) ---
+-@main_bp.route('/dashboard')
++    return render_template("reset_request.html", form=form)
++
++
++@main_bp.route("/reset-password/<token>", methods=["GET", "POST"])
++def reset_token(token):
++    if current_user.is_authenticated:
++        return redirect(url_for("main.dashboard"))
++
++    user = verify_reset_token(token)
++    if user is None:
++        flash("Ссылка недействительна или устарела.", "danger")
++        return redirect(url_for("main.reset_request"))
++
++    form = ResetPasswordForm()
++    if form.validate_on_submit():
++        user.set_password(form.new_password.data)
++        db.session.commit()
++        flash("Пароль обновлён! Теперь вы можете войти.", "success")
++        return redirect(url_for("main.login"))
++
++    return render_template("reset_token.html", form=form)
++
++
++@main_bp.route("/change-password", methods=["GET", "POST"])
++@login_required
++def change_password():
++    form = ChangePasswordForm()
++    if form.validate_on_submit():
++        if current_user.check_password(form.old_password.data):
++            current_user.set_password(form.new_password.data)
++            db.session.commit()
++            flash("Пароль успешно изменён!", "success")
++            return redirect(url_for("main.dashboard"))
++        flash("Неверный старый пароль.", "danger")
++    return render_template("change_password.html", form=form)
++
++
++# --- ГЛАВНАЯ: СЧЕТА И КАТЕГОРИИ ------------------------------------------
++@main_bp.route("/dashboard")
+ @login_required
+ def dashboard():
+-    accounts = Account.query.filter_by(user_id=current_user.id).all()
+-    categories = Category.query.filter_by(user_id=current_user.id).all()
+-    return render_template('dashboard.html', accounts=accounts, categories=categories)
++    accounts = Account.query.filter_by(user_id=current_user.id).order_by(Account.id).all()
++    categories = (
++        Category.query.filter_by(user_id=current_user.id)
++        .order_by(Category.kind, Category.name)
++        .all()
++    )
++    return render_template(
++        "dashboard.html",
++        accounts=accounts,
++        categories=categories,
++        balances=get_account_balances(current_user.id),
++        category_form=CategoryForm(),
++    )
+ 
+-# --- ОПЕРАЦИИ ---
+ 
+-@main_bp.route('/transactions')
++@main_bp.route("/account/create", methods=["GET", "POST"])
+ @login_required
+-def transactions():
+-    page = request.args.get('page', 1, type=int)
++def create_account():
++    form = AccountForm()
++    if form.validate_on_submit():
++        db.session.add(
++            Account(
++                user_id=current_user.id,
++                name=form.name.data,
++                type=form.type.data,
++                initial_balance=form.initial_balance.data,
++            )
++        )
++        db.session.commit()
++        flash("Счёт успешно создан!", "success")
++        return redirect(url_for("main.dashboard"))
++
++    return render_template("create_account.html", form=form)
++
++
++@main_bp.route("/categories/add", methods=["POST"])
++@login_required
++def add_category():
++    form = CategoryForm()
++    if form.validate_on_submit():
++        exists = Category.query.filter_by(
++            user_id=current_user.id, name=form.name.data, kind=form.kind.data
++        ).first()
++        if exists:
++            flash("Такая категория уже есть.", "warning")
++        else:
++            db.session.add(
++                Category(user_id=current_user.id, name=form.name.data, kind=form.kind.data)
++            )
++            db.session.commit()
++            flash("Категория добавлена.", "success")
++    else:
++        for errors in form.errors.values():
++            for error in errors:
++                flash(error, "danger")
++    return redirect(url_for("main.dashboard"))
++
++
++@main_bp.route("/categories/<int:category_id>/delete", methods=["POST"])
++@login_required
++def delete_category(category_id):
++    category = Category.query.filter_by(
++        id=category_id, user_id=current_user.id
++    ).first_or_404()
+ 
+-    transactions_page = get_transactions(
+-        user_id=current_user.id,
+-        page=page
++    in_use = (
++        Transaction.query.filter_by(category_id=category.id).first()
++        or BudgetLimit.query.filter_by(category_id=category.id).first()
+     )
++    if in_use:
++        flash("Нельзя удалить категорию: к ней привязаны операции или лимиты.", "danger")
++    else:
++        db.session.delete(category)
++        db.session.commit()
++        flash("Категория удалена.", "success")
++    return redirect(url_for("main.dashboard"))
+ 
+-    categories = Category.query.filter_by(
+-        user_id=current_user.id
+-    ).all()
+ 
+-    categories_by_id = {
+-        category.id: category.name
+-        for category in categories
+-    }
++# --- НАСТРОЙКИ ------------------------------------------------------------
++@main_bp.route("/settings")
++@login_required
++def settings():
++    return render_template("settings.html")
++
+ 
++# --- ОПЕРАЦИИ (пока без изменений, обновятся следующими коммитами) --------
++@main_bp.route("/transactions")
++@login_required
++def transactions():
++    page = request.args.get("page", 1, type=int)
++    transactions_page = get_transactions(user_id=current_user.id, page=page)
++    categories = Category.query.filter_by(user_id=current_user.id).all()
++    categories_by_id = {category.id: category.name for category in categories}
+     return render_template(
+-        'transactions.html',
++        "transactions.html",
+         transactions=transactions_page.items,
+         pagination=transactions_page,
+-        categories_by_id=categories_by_id
++        categories_by_id=categories_by_id,
+     )
+ 
+ 
+-# --- ДОБАВЛЕНИЕ ОПЕРАЦИИ ---
+-
+-@main_bp.route('/transactions/add', methods=['GET', 'POST'])
++@main_bp.route("/transactions/add", methods=["GET", "POST"])
+ @login_required
+ def add_transaction_page():
+     form = TransactionForm()
++    accounts = Account.query.filter_by(user_id=current_user.id).all()
++    categories = Category.query.filter_by(user_id=current_user.id).all()
+ 
+-    accounts = Account.query.filter_by(
+-        user_id=current_user.id
+-    ).all()
+-
+-    categories = Category.query.filter_by(
+-        user_id=current_user.id
+-    ).all()
+-
+-    form.account_id.choices = [
+-        (account.id, account.name) for account in accounts
+-    ]
+-
++    form.account_id.choices = [(a.id, a.name) for a in accounts]
+     form.category_id.choices = [
+-        (category.id, f"{category.name} ({'доход' if category.kind == 'income' else 'расход'})")
+-        for category in categories
++        (c.id, f"{c.name} ({'доход' if c.kind == 'income' else 'расход'})")
++        for c in categories
+     ]
+ 
+     if not accounts:
+-        flash('Сначала создайте счёт.', 'warning')
+-        return redirect(url_for('main.create_account'))
++        flash("Сначала создайте счёт.", "warning")
++        return redirect(url_for("main.create_account"))
+ 
+     if form.validate_on_submit():
+         try:
+@@ -154,178 +307,48 @@ def add_transaction_page():
+                 amount=form.amount.data,
+                 kind=form.kind.data,
+                 date=form.date.data,
+-                comment=form.comment.data
++                comment=form.comment.data,
+             )
+-
+-            flash('Операция успешно добавлена!', 'success')
+-            return redirect(url_for('main.transactions'))
+-
++            flash("Операция успешно добавлена!", "success")
++            return redirect(url_for("main.transactions"))
+         except ValueError as error:
+-            flash(str(error), 'danger')
+-            print("ОШИБКА ДОБАВЛЕНИЯ:", error)
++            flash(str(error), "danger")
+ 
+-    elif request.method == 'POST':
+-        print("ОШИБКИ ФОРМЫ:", form.errors)
++    return render_template("transaction_form.html", form=form)
+ 
+-    return render_template('transaction_form.html', form=form)
+ 
+-# --- УДАЛЕНИЕ ОПЕРАЦИИ ---
+-
+-@main_bp.route('/transactions/<int:transaction_id>/delete', methods=['POST'])
++@main_bp.route("/transactions/<int:transaction_id>/delete", methods=["POST"])
+ @login_required
+ def delete_transaction(transaction_id):
+     transaction = Transaction.query.filter_by(
+-        id=transaction_id,
+-        user_id=current_user.id
++        id=transaction_id, user_id=current_user.id
+     ).first_or_404()
+-
+     db.session.delete(transaction)
+     db.session.commit()
++    flash("Операция успешно удалена!", "success")
++    return redirect(url_for("main.transactions"))
+ 
+-    flash('Операция успешно удалена!', 'success')
+-    return redirect(url_for('main.transactions'))
+ 
+-# --- БЮДЖЕТЫ ---
+-@main_bp.route('/budgets')
++# --- БЮДЖЕТЫ И АНАЛИТИКА (обновятся следующими коммитами) -----------------
++@main_bp.route("/budgets")
+ @login_required
+ def budgets():
+     today = date.today()
+-
+-    budgets_list = get_budgets(
+-        user_id=current_user.id,
+-        month=today.month,
+-        year=today.year
+-    )
+-
+-    budgets_data = []
+-
+-    for budget in budgets_list:
+-        status = get_budget_status(current_user.id, budget.id)
+-
+-        budgets_data.append({
+-            "budget": budget,
+-            "status": status
+-        })
+-
+-    return render_template(
+-        'budgets.html',
+-        budgets=budgets_data
+-    )
++    budgets_list = get_budgets(user_id=current_user.id, month=today.month, year=today.year)
++    budgets_data = [
++        {"budget": b, "status": get_budget_status(current_user.id, b.id)}
++        for b in budgets_list
++    ]
++    return render_template("budgets.html", budgets=budgets_data)
+ 
+ 
+-# --- АНАЛИТИКА ---
+-@main_bp.route('/analytics')
++@main_bp.route("/analytics")
+ @login_required
+ def analytics():
+     today = date.today()
+-
+-    monthly_summary = get_monthly_summary(
+-        current_user.id,
+-        today.year
+-    )
+-
+-    category_expenses = get_category_expenses(
+-        current_user.id,
+-        today.year,
+-        today.month
+-    )
+-
+-    dashboard_summary = get_dashboard_summary(
+-        current_user.id,
+-        today.year,
+-        today.month
+-    )
+-
+     return render_template(
+-        'analytics.html',
+-        monthly_summary=monthly_summary,
+-        category_expenses=category_expenses,
+-        dashboard_summary=dashboard_summary
++        "analytics.html",
++        monthly_summary=get_monthly_summary(current_user.id, today.year),
++        category_expenses=get_category_expenses(current_user.id, today.year, today.month),
++        dashboard_summary=get_dashboard_summary(current_user.id, today.year, today.month),
+     )
+-
+-# --- СОЗДАНИЕ СЧЕТА ---
+-@main_bp.route('/account/create', methods=['GET', 'POST'])
+-@login_required
+-def create_account():
+-    form = AccountForm()
+-    if form.validate_on_submit():
+-        new_acc = Account(
+-            user_id=current_user.id,
+-            name=form.name.data,
+-            type=form.type.data,
+-            initial_balance=form.initial_balance.data
+-        )
+-        db.session.add(new_acc)
+-        db.session.commit()
+-        flash('Счет успешно создан!', 'success')
+-        return redirect(url_for('main.dashboard'))
+-        
+-    return render_template('create_account.html', form=form)
+-
+-# --- НАСТРОЙКИ ---
+-@main_bp.route('/settings')
+-@login_required
+-def settings():
+-    return render_template('settings.html')
+-
+-# --- СМЕНА ПАРОЛЯ ---
+-@main_bp.route('/change-password', methods=['GET', 'POST'])
+-@login_required
+-def change_password():
+-    form = ChangePasswordForm()
+-    if form.validate_on_submit():
+-        if current_user.check_password(form.old_password.data):
+-            current_user.set_password(form.new_password.data)
+-            db.session.commit()
+-            flash('Пароль успешно изменен!', 'success')
+-            return redirect(url_for('main.dashboard'))
+-        else:
+-            flash('Неверный старый пароль.', 'danger')
+-    return render_template('change_password.html', form=form)
+-
+-
+-# --- СБРОС ПАРОЛЯ (Генерация токена) ---
+-def get_reset_token(user_email, expires_sec=1800):
+-    s = URLSafeTimedSerializer('SECRET_KEY') # В реальном проекте берем из config
+-    return s.dumps(user_email, salt='password-reset-salt')
+-
+-@main_bp.route('/reset-password', methods=['GET', 'POST'])
+-def reset_request():
+-    if current_user.is_authenticated:
+-        return redirect(url_for('main.dashboard'))
+-    form = RequestResetForm()
+-    if form.validate_on_submit():
+-        user = User.query.filter_by(email=form.email.data).first()
+-        if user:
+-            token = get_reset_token(user.email)
+-            # В реальном проекте тут отправка на email. 
+-            # Для теста мы просто выведем ссылку в терминал!
+-            reset_url = url_for('main.reset_token', token=token, _external=True)
+-            print(f"\n=== ССЫЛКА ДЛЯ СБРОСА ПАРОЛЯ ===\n{reset_url}\n=================================\n")
+-            flash('Ссылка для сброса пароля отправлена в консоль терминала!', 'info')
+-        else:
+-            flash('Пользователь с таким email не найден.', 'danger')
+-    return render_template('reset_request.html', form=form)
+-
+-@main_bp.route('/reset-password/<token>', methods=['GET', 'POST'])
+-def reset_token(token):
+-    if current_user.is_authenticated:
+-        return redirect(url_for('main.dashboard'))
+-    
+-    s = URLSafeTimedSerializer('SECRET_KEY')
+-    try:
+-        email = s.loads(token, salt='password-reset-salt', max_age=1800) # Живёт 30 минут
+-    except:
+-        flash('Ссылка недействительна или устарела.', 'danger')
+-        return redirect(url_for('main.reset_request'))
+-
+-    form = ResetPasswordForm()
+-    if form.validate_on_submit():
+-        user = User.query.filter_by(email=email).first()
+-        if user:
+-            user.set_password(form.new_password.data)
+-            db.session.commit()
+-            flash('Ваш пароль был обновлен! Теперь вы можете войти.', 'success')
+-            return redirect(url_for('main.login'))
+-            
+-    return render_template('reset_token.html', form=form)
+\ No newline at end of file
+diff --git a/app/static/css/style.css b/app/static/css/style.css
+index 965b4fc..9eb7eb3 100644
+--- a/app/static/css/style.css
++++ b/app/static/css/style.css
+@@ -1193,3 +1193,44 @@ body {
+ .analytics-section {
+     margin-bottom: 24px;
+ }
++
++
++/* ===== Дополнения: сообщения, ошибки полей, кнопка выхода, таблицы ===== */
++
++.field-error {
++    color: var(--danger);
++    font-size: 12px;
++    margin-top: 6px;
++}
++
++.auth-card .alert {
++    font-size: 13px;
++    margin-bottom: 18px;
++}
++
++.page-content .alert {
++    margin-bottom: 20px;
++}
++
++.nav-link.nav-button {
++    width: 100%;
++    background: none;
++    border: none;
++    text-align: left;
++    font-family: inherit;
++    font-size: inherit;
++    cursor: pointer;
++}
++
++a.add-transaction-btn,
++a.settings-btn {
++    display: inline-block;
++    text-decoration: none;
++}
++
++.dashboard-header {
++    display: flex;
++    justify-content: space-between;
++    align-items: center;
++    gap: 15px;
++}
+diff --git a/app/static/js/main.js b/app/static/js/main.js
+index e60aa50..d3c88b5 100644
+--- a/app/static/js/main.js
++++ b/app/static/js/main.js
+@@ -2,7 +2,7 @@
+ document.addEventListener("DOMContentLoaded", () => {
+     // Подсветка активной страницы
+     const currentPath = window.location.pathname;
+-    const navLinks = document.querySelectorAll(".nav-link");
++    const navLinks = document.querySelectorAll("a.nav-link");
+ 
+     navLinks.forEach(link => {
+         const linkPath = new URL(link.href).pathname;
+diff --git a/app/templates/_macros.html b/app/templates/_macros.html
+new file mode 100644
+index 0000000..a0e554a
+--- /dev/null
++++ b/app/templates/_macros.html
+@@ -0,0 +1,60 @@
++{# Общие куски шаблонов #}
++
++{% macro field_errors(field) %}
++    {% for error in field.errors %}
++        <div class="field-error">{{ error }}</div>
++    {% endfor %}
++{% endmacro %}
++
++{% macro auth_field(field) %}
++    <div class="auth-field">
++        {{ field.label }}
++        {{ field(**kwargs) }}
++        {{ field_errors(field) }}
++    </div>
++{% endmacro %}
++
++{% macro form_field(field, full=false) %}
++    <div class="transaction-form-field {{ 'full-width' if full }}">
++        {{ field.label }}
++        {{ field(class="transaction-form-control", **kwargs) }}
++        {{ field_errors(field) }}
++    </div>
++{% endmacro %}
++
++{% macro flashes() %}
++    {% with messages = get_flashed_messages(with_categories=true) %}
++        {% for category, message in messages %}
++            <div class="alert alert-{{ category if category in ('success', 'danger', 'warning', 'info') else 'info' }}" role="alert">
++                {{ message }}
++            </div>
++        {% endfor %}
++    {% endwith %}
++{% endmacro %}
++
++{# Пагинация Bootstrap: endpoint + параметры фильтров #}
++{% macro pagination(pagination, endpoint) %}
++    {% if pagination.pages > 1 %}
++    <nav aria-label="Страницы">
++        <ul class="pagination justify-content-center mb-0">
++            <li class="page-item {{ 'disabled' if not pagination.has_prev }}">
++                <a class="page-link"
++                   href="{{ url_for(endpoint, page=pagination.prev_num, **kwargs) if pagination.has_prev else '#' }}">&laquo;</a>
++            </li>
++            {% for p in pagination.iter_pages(left_edge=1, right_edge=1, left_current=2, right_current=2) %}
++                {% if p %}
++                    <li class="page-item {{ 'active' if p == pagination.page }}">
++                        <a class="page-link" href="{{ url_for(endpoint, page=p, **kwargs) }}">{{ p }}</a>
++                    </li>
++                {% else %}
++                    <li class="page-item disabled"><span class="page-link">…</span></li>
++                {% endif %}
++            {% endfor %}
++            <li class="page-item {{ 'disabled' if not pagination.has_next }}">
++                <a class="page-link"
++                   href="{{ url_for(endpoint, page=pagination.next_num, **kwargs) if pagination.has_next else '#' }}">&raquo;</a>
++            </li>
++        </ul>
++    </nav>
++    {% endif %}
++{% endmacro %}
+diff --git a/app/templates/auth_base.html b/app/templates/auth_base.html
+new file mode 100644
+index 0000000..28c80e1
+--- /dev/null
++++ b/app/templates/auth_base.html
+@@ -0,0 +1,35 @@
++{% from "_macros.html" import flashes %}
++<!DOCTYPE html>
++<html lang="ru" data-bs-theme="dark">
++<head>
++    <meta charset="UTF-8">
++    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++
++    <title>{% block title %}FinanceTracker{% endblock %}</title>
++
++    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
++    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
++</head>
++
++<body class="auth-body">
++
++    <div class="auth-container">
++        <div class="auth-card">
++
++            <div class="auth-logo">
++                <span>Finance</span><span class="accent">Tracker</span>
++            </div>
++
++            <h1>{% block heading %}{% endblock %}</h1>
++
++            <p class="auth-subtitle">{% block subtitle %}{% endblock %}</p>
++
++            {{ flashes() }}
++
++            {% block content %}{% endblock %}
++
++        </div>
++    </div>
++
++</body>
++</html>
+diff --git a/app/templates/base.html b/app/templates/base.html
+index 622deaf..a991d97 100644
+--- a/app/templates/base.html
++++ b/app/templates/base.html
+@@ -1,6 +1,6 @@
+-
++{% from "_macros.html" import flashes %}
+ <!DOCTYPE html>
+-<html lang="ru">
++<html lang="ru" data-bs-theme="dark">
+ <head>
+     <meta charset="UTF-8">
+     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+@@ -8,6 +8,7 @@
+ 
+     <title>{% block title %}FinanceTracker{% endblock %}</title>
+ 
++    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+ </head>
+ 
+@@ -23,37 +24,29 @@
+             </div>
+ 
+             <nav class="navigation">
+-                <a href="/dashboard" class="nav-link">Главная</a>
+-                <a href="/transactions" class="nav-link">Операции</a>
+-                <a href="/budgets" class="nav-link">Бюджеты</a>
+-                <a href="/analytics" class="nav-link">Аналитика</a>
++                <a href="{{ url_for('main.dashboard') }}" class="nav-link">Главная</a>
++                <a href="{{ url_for('main.transactions') }}" class="nav-link">Операции</a>
++                <a href="{{ url_for('main.budgets') }}" class="nav-link">Бюджеты</a>
++                <a href="{{ url_for('main.analytics') }}" class="nav-link">Аналитика</a>
+             </nav>
+ 
+             <div class="sidebar-bottom">
+ 
+-                <a href="/settings" class="nav-link">Настройки</a>
++                <a href="{{ url_for('main.settings') }}" class="nav-link">Настройки</a>
+ 
+                 <div class="user-profile">
+-                    <div class="user-avatar">U</div>
++                    <div class="user-avatar">{{ current_user.email[0]|upper }}</div>
+ 
+                     <div>
+-                        <div class="user-name">
+-                            {% if current_user.is_authenticated %}
+-                                {{ current_user.email }}
+-                            {% else %}
+-                                Пользователь
+-                            {% endif %}
+-                        </div>
+-
++                        <div class="user-name">{{ current_user.email }}</div>
+                         <div class="user-role">Личный аккаунт</div>
+                     </div>
+                 </div>
+ 
+-                {% if current_user.is_authenticated %}
+-                    <a class="nav-link" href="{{ url_for('main.logout') }}">
+-                        Выйти из аккаунта
+-                    </a>
+-                {% endif %}
++                <form method="POST" action="{{ url_for('main.logout') }}">
++                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
++                    <button type="submit" class="nav-link nav-button">Выйти из аккаунта</button>
++                </form>
+ 
+             </div>
+ 
+@@ -70,15 +63,7 @@
+ 
+             <section class="page-content">
+ 
+-                {% with messages = get_flashed_messages(with_categories=true) %}
+-                    {% if messages %}
+-                        {% for category, message in messages %}
+-                            <div class="alert alert-{{ category }}">
+-                                {{ message }}
+-                            </div>
+-                        {% endfor %}
+-                    {% endif %}
+-                {% endwith %}
++                {{ flashes() }}
+ 
+                 {% block content %}{% endblock %}
+ 
+@@ -89,6 +74,7 @@
+     </div>
+ 
+     <script src="{{ url_for('static', filename='js/main.js') }}"></script>
++    {% block scripts %}{% endblock %}
+ 
+ </body>
+ </html>
+diff --git a/app/templates/change_password.html b/app/templates/change_password.html
+index bdd7f8f..b366253 100644
+--- a/app/templates/change_password.html
++++ b/app/templates/change_password.html
+@@ -1,72 +1,26 @@
+-
+-<!DOCTYPE html>
+-<html lang="ru">
+-<head>
+-    <meta charset="UTF-8">
+-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+-
+-    <title>Смена пароля — FinanceTracker</title>
+-
+-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+-</head>
+-
+-<body class="auth-body">
+-
+-    <div class="auth-container">
+-        <div class="auth-card">
+-
+-            <div class="auth-logo">
+-                <span>Finance</span><span class="accent">Tracker</span>
++{% extends "base.html" %}
++{% from "_macros.html" import form_field %}
++
++{% block title %}Смена пароля — FinanceTracker{% endblock %}
++{% block page_title %}Смена пароля{% endblock %}
++
++{% block content %}
++<div class="transaction-form-page">
++    <div class="transaction-form-card">
++        <form method="POST">
++            {{ form.hidden_tag() }}
++
++            <div class="transaction-form-grid">
++                {{ form_field(form.old_password, full=true, autocomplete="current-password") }}
++                {{ form_field(form.new_password, full=true, autocomplete="new-password") }}
++                {{ form_field(form.confirm_password, full=true, autocomplete="new-password") }}
+             </div>
+ 
+-            <h1>Смена пароля</h1>
+-
+-            <p class="auth-subtitle">
+-                Для изменения пароля заполните все поля ниже.
+-            </p>
+-
+-            <form method="POST">
+-
+-                {{ form.hidden_tag() }}
+-
+-                <div class="auth-field">
+-                    {{ form.old_password.label }}
+-                    {{ form.old_password(
+-                        id="old_password",
+-                        placeholder="Введите текущий пароль"
+-                    ) }}
+-                </div>
+-
+-                <div class="auth-field">
+-                    {{ form.new_password.label }}
+-                    {{ form.new_password(
+-                        id="new_password",
+-                        placeholder="Введите новый пароль"
+-                    ) }}
+-                </div>
+-
+-                <div class="auth-field">
+-                    {{ form.confirm_password.label }}
+-                    {{ form.confirm_password(
+-                        id="confirm_password",
+-                        placeholder="Повторите новый пароль"
+-                    ) }}
+-                </div>
+-
+-                <button type="submit" class="auth-button">
+-                    Изменить пароль
+-                </button>
+-
+-            </form>
+-
+-            <div class="auth-footer">
+-                <a href="{{ url_for('main.login') }}">
+-                    Вернуться ко входу
+-                </a>
++            <div class="transaction-form-actions">
++                <button type="submit" class="add-transaction-btn">Изменить пароль</button>
++                <a href="{{ url_for('main.settings') }}" class="transaction-cancel-btn">Отмена</a>
+             </div>
+-
+-        </div>
++        </form>
+     </div>
+-
+-</body>
+-</html>
++</div>
++{% endblock %}
+diff --git a/app/templates/create_account.html b/app/templates/create_account.html
+index 159f175..5beb53a 100644
+--- a/app/templates/create_account.html
++++ b/app/templates/create_account.html
+@@ -1,26 +1,26 @@
+ {% extends "base.html" %}
++{% from "_macros.html" import form_field %}
++
++{% block title %}Новый счёт — FinanceTracker{% endblock %}
++{% block page_title %}Новый счёт{% endblock %}
++
+ {% block content %}
+-<div class="row justify-content-center">
+-    <div class="col-md-6">
+-        <div class="card shadow-sm p-4 mt-5">
+-            <h3 class="mb-4">Новый счет</h3>
+-            <form method="POST">
+-                {{ form.hidden_tag() }}
+-                <div class="mb-3">
+-                    {{ form.name.label(class="form-label") }}
+-                    {{ form.name(class="form-control") }}
+-                </div>
+-                <div class="mb-3">
+-                    {{ form.type.label(class="form-label") }}
+-                    {{ form.type(class="form-select") }}
+-                </div>
+-                <div class="mb-3">
+-                    {{ form.initial_balance.label(class="form-label") }}
+-                    {{ form.initial_balance(class="form-control") }}
+-                </div>
+-                <button type="submit" class="btn btn-primary w-100">Сохранить</button>
+-            </form>
+-        </div>
++<div class="transaction-form-page">
++    <div class="transaction-form-card">
++        <form method="POST">
++            {{ form.hidden_tag() }}
++
++            <div class="transaction-form-grid">
++                {{ form_field(form.name, full=true) }}
++                {{ form_field(form.type) }}
++                {{ form_field(form.initial_balance, placeholder="0.00", step="0.01") }}
++            </div>
++
++            <div class="transaction-form-actions">
++                <button type="submit" class="add-transaction-btn">Сохранить</button>
++                <a href="{{ url_for('main.dashboard') }}" class="transaction-cancel-btn">Отмена</a>
++            </div>
++        </form>
+     </div>
+ </div>
+ {% endblock %}
+diff --git a/app/templates/dashboard.html b/app/templates/dashboard.html
+index e8d1fee..1273d26 100644
+--- a/app/templates/dashboard.html
++++ b/app/templates/dashboard.html
+@@ -1,5 +1,5 @@
+-
+ {% extends "base.html" %}
++{% from "_macros.html" import form_field %}
+ 
+ {% block title %}Главная — FinanceTracker{% endblock %}
+ {% block page_title %}Добро пожаловать!{% endblock %}
+@@ -25,20 +25,16 @@
+             <div class="stat-card">
+                 <span class="stat-label">{{ account.name }}</span>
+ 
+-                <h2>
+-                    {{ account.initial_balance }} {{ account.currency }}
+-                </h2>
++                <h2>{{ balances[account.id]|money }} {{ account.currency }}</h2>
+ 
+                 <span class="stat-change">
+-                    {{ account.type }}
++                    {{ 'Карта' if account.type == 'card' else 'Наличные' }}
+                 </span>
+             </div>
+ 
+             {% else %}
+ 
+-            <div class="dashboard-section">
+-                <p>У вас пока нет счетов. Добавьте свой первый счёт.</p>
+-            </div>
++            <p>У вас пока нет счетов. Добавьте свой первый счёт.</p>
+ 
+             {% endfor %}
+ 
+@@ -55,8 +51,17 @@
+         <div class="transaction-row">
+             <span>{{ cat.name }}</span>
+ 
+-            <span>
+-                {{ 'Расход' if cat.kind == 'expense' else 'Доход' }}
++            <span class="d-flex align-items-center gap-3">
++                <span class="badge {{ 'text-bg-danger' if cat.kind == 'expense' else 'text-bg-success' }}">
++                    {{ 'Расход' if cat.kind == 'expense' else 'Доход' }}
++                </span>
++
++                <form method="POST"
++                      action="{{ url_for('main.delete_category', category_id=cat.id) }}"
++                      onsubmit="return confirm('Удалить категорию «{{ cat.name }}»?');">
++                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
++                    <button type="submit" class="btn btn-sm btn-outline-danger">Удалить</button>
++                </form>
+             </span>
+         </div>
+ 
+@@ -66,6 +71,19 @@
+ 
+         {% endfor %}
+ 
++        <form method="POST" action="{{ url_for('main.add_category') }}" class="mt-4">
++            {{ category_form.hidden_tag() }}
++
++            <div class="transaction-form-grid">
++                {{ form_field(category_form.name, placeholder="Например, Развлечения") }}
++                {{ form_field(category_form.kind) }}
++            </div>
++
++            <div class="transaction-form-actions">
++                <button type="submit" class="add-transaction-btn">Добавить категорию</button>
++            </div>
++        </form>
++
+     </div>
+ 
+ </div>
+diff --git a/app/templates/login.html b/app/templates/login.html
+index 2ff0edd..786d965 100644
+--- a/app/templates/login.html
++++ b/app/templates/login.html
+@@ -1,65 +1,26 @@
++{% extends "auth_base.html" %}
++{% from "_macros.html" import auth_field %}
+ 
+-<!DOCTYPE html>
+-<html lang="ru">
+-<head>
+-    <meta charset="UTF-8">
+-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++{% block title %}Вход — FinanceTracker{% endblock %}
++{% block heading %}С возвращением{% endblock %}
++{% block subtitle %}Войдите в свой финансовый кабинет{% endblock %}
+ 
+-    <title>Вход — FinanceTracker</title>
++{% block content %}
++<form method="POST">
++    {{ form.hidden_tag() }}
+ 
+-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+-</head>
++    {{ auth_field(form.email, id="email", placeholder="example@mail.com", autocomplete="email") }}
++    {{ auth_field(form.password, id="password", placeholder="Введите пароль", autocomplete="current-password") }}
+ 
+-<body class="auth-body">
++    <button type="submit" class="auth-button">Войти в аккаунт</button>
++</form>
+ 
+-    <div class="auth-container">
+-        <div class="auth-card">
++<div class="auth-footer">
++    <a href="{{ url_for('main.reset_request') }}">Забыли пароль?</a>
++</div>
+ 
+-            <div class="auth-logo">
+-                <span>Finance</span><span class="accent">Tracker</span>
+-            </div>
+-
+-            <h1>С возвращением</h1>
+-
+-            <p class="auth-subtitle">
+-                Войдите в свой финансовый кабинет
+-            </p>
+-
+-            <form method="POST">
+-
+-                {{ form.hidden_tag() }}
+-
+-                <div class="auth-field">
+-                    {{ form.email.label }}
+-                    {{ form.email(
+-                        id="email",
+-                        placeholder="example@mail.com"
+-                    ) }}
+-                </div>
+-
+-                <div class="auth-field">
+-                    {{ form.password.label }}
+-                    {{ form.password(
+-                        id="password",
+-                        placeholder="Введите пароль"
+-                    ) }}
+-                </div>
+-
+-                <button type="submit" class="auth-button">
+-                    Войти в аккаунт
+-                </button>
+-
+-            </form>
+-
+-            <div class="auth-footer">
+-                Нет аккаунта?
+-                <a href="{{ url_for('main.register') }}">
+-                    Зарегистрироваться
+-                </a>
+-            </div>
+-
+-        </div>
+-    </div>
+-
+-</body>
+-</html>
++<div class="auth-footer">
++    Нет аккаунта?
++    <a href="{{ url_for('main.register') }}">Зарегистрироваться</a>
++</div>
++{% endblock %}
+diff --git a/app/templates/register.html b/app/templates/register.html
+index 0d3827a..4726f28 100644
+--- a/app/templates/register.html
++++ b/app/templates/register.html
+@@ -1,71 +1,23 @@
++{% extends "auth_base.html" %}
++{% from "_macros.html" import auth_field %}
+ 
+-<!DOCTYPE html>
+-<html lang="ru">
+-<head>
+-    <meta charset="UTF-8">
+-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
++{% block title %}Регистрация — FinanceTracker{% endblock %}
++{% block heading %}Создать аккаунт{% endblock %}
++{% block subtitle %}Начните управлять своими финансами{% endblock %}
+ 
+-    <title>Регистрация — FinanceTracker</title>
++{% block content %}
++<form method="POST">
++    {{ form.hidden_tag() }}
+ 
+-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+-</head>
++    {{ auth_field(form.email, id="email", placeholder="example@mail.com", autocomplete="email") }}
++    {{ auth_field(form.password, id="password", placeholder="Придумайте пароль", autocomplete="new-password") }}
++    {{ auth_field(form.confirm_password, id="confirmPassword", placeholder="Повторите пароль", autocomplete="new-password") }}
+ 
+-<body class="auth-body">
++    <button type="submit" class="auth-button">Зарегистрироваться</button>
++</form>
+ 
+-    <div class="auth-container">
+-        <div class="auth-card">
+-
+-            <div class="auth-logo">
+-                <span>Finance</span><span class="accent">Tracker</span>
+-            </div>
+-
+-            <h1>Создать аккаунт</h1>
+-
+-            <p class="auth-subtitle">
+-                Начните управлять своими финансами
+-            </p>
+-
+-            <form method="POST">
+-
+-                {{ form.hidden_tag() }}
+-
+-                <div class="auth-field">
+-                    {{ form.email.label }}
+-                    {{ form.email(
+-                        id="email",
+-                        placeholder="example@mail.com"
+-                    ) }}
+-                </div>
+-
+-                <div class="auth-field">
+-                    {{ form.password.label }}
+-                    {{ form.password(
+-                        id="password",
+-                        placeholder="Придумайте пароль"
+-                    ) }}
+-                </div>
+-
+-                <div class="auth-field">
+-                    {{ form.confirm_password.label }}
+-                    {{ form.confirm_password(
+-                        id="confirmPassword",
+-                        placeholder="Повторите пароль"
+-                    ) }}
+-                </div>
+-
+-                <button type="submit" class="auth-button">
+-                    Зарегистрироваться
+-                </button>
+-
+-            </form>
+-
+-            <div class="auth-footer">
+-                Уже есть аккаунт?
+-                <a href="{{ url_for('main.login') }}">Войти</a>
+-            </div>
+-
+-        </div>
+-    </div>
+-
+-</body>
+-</html>
++<div class="auth-footer">
++    Уже есть аккаунт?
++    <a href="{{ url_for('main.login') }}">Войти</a>
++</div>
++{% endblock %}
+diff --git a/app/templates/reset_request.html b/app/templates/reset_request.html
+index 77e3716..bdfc8d2 100644
+--- a/app/templates/reset_request.html
++++ b/app/templates/reset_request.html
+@@ -1,16 +1,20 @@
+-{% extends "base.html" %}
++{% extends "auth_base.html" %}
++{% from "_macros.html" import auth_field %}
++
++{% block title %}Сброс пароля — FinanceTracker{% endblock %}
++{% block heading %}Сброс пароля{% endblock %}
++{% block subtitle %}Укажите email — мы отправим ссылку для создания нового пароля{% endblock %}
++
+ {% block content %}
+-<div class="row justify-content-center">
+-    <div class="col-md-5">
+-        <div class="card shadow-sm p-4 mt-5">
+-            <h3 class="text-center mb-4">Сброс пароля</h3>
+-            <form method="POST">
+-                {{ form.hidden_tag() }}
+-                <div class="mb-3">{{ form.email.label(class="form-label") }}{{ form.email(class="form-control") }}</div>
+-                <button type="submit" class="btn btn-danger w-100">Сбросить</button>
+-            </form>
+-            <div class="text-center mt-3"><a href="{{ url_for('main.login') }}">Вспомнили пароль? Войти</a></div>
+-        </div>
+-    </div>
++<form method="POST">
++    {{ form.hidden_tag() }}
++
++    {{ auth_field(form.email, id="email", placeholder="example@mail.com", autocomplete="email") }}
++
++    <button type="submit" class="auth-button">Отправить ссылку</button>
++</form>
++
++<div class="auth-footer">
++    <a href="{{ url_for('main.login') }}">Вспомнили пароль? Войти</a>
+ </div>
+-{% endblock %}
+\ No newline at end of file
++{% endblock %}
+diff --git a/app/templates/reset_token.html b/app/templates/reset_token.html
+index 2008215..2e2a964 100644
+--- a/app/templates/reset_token.html
++++ b/app/templates/reset_token.html
+@@ -1,16 +1,17 @@
+-{% extends "base.html" %}
++{% extends "auth_base.html" %}
++{% from "_macros.html" import auth_field %}
++
++{% block title %}Новый пароль — FinanceTracker{% endblock %}
++{% block heading %}Новый пароль{% endblock %}
++{% block subtitle %}Придумайте новый пароль для входа{% endblock %}
++
+ {% block content %}
+-<div class="row justify-content-center">
+-    <div class="col-md-5">
+-        <div class="card shadow-sm p-4 mt-5">
+-            <h3 class="text-center mb-4">Новый пароль</h3>
+-            <form method="POST">
+-                {{ form.hidden_tag() }}
+-                <div class="mb-3">{{ form.new_password.label(class="form-label") }}{{ form.new_password(class="form-control") }}</div>
+-                <div class="mb-3">{{ form.confirm_password.label(class="form-label") }}{{ form.confirm_password(class="form-control") }}</div>
+-                <button type="submit" class="btn btn-success w-100">Сохранить новый пароль</button>
+-            </form>
+-        </div>
+-    </div>
+-</div>
+-{% endblock %}
+\ No newline at end of file
++<form method="POST">
++    {{ form.hidden_tag() }}
++
++    {{ auth_field(form.new_password, id="new_password", placeholder="Новый пароль", autocomplete="new-password") }}
++    {{ auth_field(form.confirm_password, id="confirm_password", placeholder="Повторите новый пароль", autocomplete="new-password") }}
++
++    <button type="submit" class="auth-button">Сохранить новый пароль</button>
++</form>
++{% endblock %}
+diff --git a/app/templates/settings.html b/app/templates/settings.html
+index c794b7e..ad9c7cb 100644
+--- a/app/templates/settings.html
++++ b/app/templates/settings.html
+@@ -1,4 +1,3 @@
+-
+ {% extends "base.html" %}
+ 
+ {% block title %}Настройки — FinanceTracker{% endblock %}
+@@ -9,60 +8,23 @@
+ <div class="settings-page">
+ 
+     <div class="settings-section">
+-        <h2>Профиль пользователя</h2>
+-
+-        <div class="settings-field">
+-            <label>Имя пользователя</label>
+-            <input type="text" placeholder="Введите имя">
+-        </div>
++        <h2>Профиль</h2>
+ 
+         <div class="settings-field">
+             <label>Электронная почта</label>
+-            <input type="email" placeholder="Введите email">
++            <input type="email" value="{{ current_user.email }}" disabled>
+         </div>
+ 
+-        <button class="settings-btn">Сохранить изменения</button>
+-    </div>
+-
+-    <div class="settings-section">
+-        <h2>Настройки приложения</h2>
+-
+-        <div class="settings-option">
+-            <div>
+-                <strong>Валюта</strong>
+-                <p>Основная валюта приложения</p>
+-            </div>
+-
+-            <select>
+-                <option>Российский рубль (₽)</option>
+-                <option>Доллар ($)</option>
+-                <option>Евро (€)</option>
+-                <option>Белорусский рубль (Br)</option>
+-            </select>
+-        </div>
+-
+-        <div class="settings-option">
+-            <div>
+-                <strong>Тема оформления</strong>
+-                <p>Внешний вид приложения</p>
+-            </div>
+-
+-            <select>
+-                <option>Тёмная</option>
+-                <option>Светлая</option>
+-            </select>
++        <div class="settings-field">
++            <label>Дата регистрации</label>
++            <input type="text" value="{{ current_user.created_at.strftime('%d.%m.%Y') }}" disabled>
+         </div>
+     </div>
+ 
+     <div class="settings-section">
+         <h2>Безопасность</h2>
+-
+-        <div class="settings-field">
+-            <label>Новый пароль</label>
+-            <input type="password" placeholder="Введите новый пароль">
+-        </div>
+-
+-        <button class="settings-btn">Изменить пароль</button>
++        <p class="text-secondary">Рекомендуем периодически менять пароль.</p>
++        <a href="{{ url_for('main.change_password') }}" class="settings-btn">Изменить пароль</a>
+     </div>
+ 
+ </div>
+diff --git a/app/transaction.py b/app/transaction.py
+index 5980edd..9c70b0c 100644
+--- a/app/transaction.py
++++ b/app/transaction.py
+@@ -144,30 +144,38 @@ def delete_transaction(user_id, transaction_id):
+     db.session.commit()
+ 
+ 
+-def calculate_account_balance(user_id, account_id):
++def get_account_balances(user_id):
++    """Текущий баланс каждого счёта пользователя: {account_id: Decimal}.
++
++    Баланс = начальный баланс + доходы − расходы.
++    """
++    totals = db.session.query(
++        Transaction.account_id,
++        Transaction.kind,
++        db.func.sum(Transaction.amount),
++    ).filter(
++        Transaction.user_id == user_id
++    ).group_by(
++        Transaction.account_id,
++        Transaction.kind
++    ).all()
++
++    delta = {}
++    for account_id, kind, total in totals:
++        total = Decimal(str(total or 0))
++        delta[account_id] = delta.get(account_id, Decimal("0")) + (
++            total if kind == "income" else -total
++        )
++
++    accounts = Account.query.filter_by(user_id=user_id).all()
++    return {
++        account.id: Decimal(str(account.initial_balance)) + delta.get(account.id, Decimal("0"))
++        for account in accounts
++    }
+ 
+-    account = Account.query.filter_by(
+-        id=account_id,
+-        user_id=user_id
+-    ).first()
+ 
+-    if account is None:
++def calculate_account_balance(user_id, account_id):
++    balances = get_account_balances(user_id)
++    if account_id not in balances:
+         raise ValueError("Счёт не найден")
+-
+-    income = db.session.query(
+-        db.func.coalesce(db.func.sum(Transaction.amount), 0)
+-    ).filter_by(
+-        user_id=user_id,
+-        account_id=account_id,
+-        kind="income"
+-    ).scalar()
+-
+-    expense = db.session.query(
+-        db.func.coalesce(db.func.sum(Transaction.amount), 0)
+-    ).filter_by(
+-        user_id=user_id,
+-        account_id=account_id,
+-        kind="expense"
+-    ).scalar()
+-
+-    return account.initial_balance + income - expense
++    return balances[account_id]
+diff --git a/tests/test_accounts.py b/tests/test_accounts.py
+index ea08076..2ba8a9e 100644
+--- a/tests/test_accounts.py
++++ b/tests/test_accounts.py
+@@ -1,38 +1,102 @@
+-from app.models import User, Account
+-
+-def test_create_account(client, app):
+-    # Регистрируем и логиним пользователя (пароль минимум 6 символов!)
+-    client.post('/register', data={
+-        'email': 'acc@example.com', 
+-        'password': 'password123', 
+-        'confirm_password': 'password123'
+-    })
+-    client.post('/login', data={
+-        'email': 'acc@example.com', 
+-        'password': 'password123'
+-    })
+-    
+-    # Создаем счет
+-    response = client.post('/account/create', data={
+-        'name': 'Моя карта',
+-        'type': 'card',
+-        'initial_balance': '500.00'
+-    }, follow_redirects=True)
+-    
++from decimal import Decimal
++
++from app.models import Account, Category, User
++from app.transaction import add_transaction, calculate_account_balance
++
++
++def test_create_account(auth, client):
++    auth("acc@example.com")
++
++    response = client.post(
++        "/account/create",
++        data={"name": "Моя карта", "type": "card", "initial_balance": "500.00"},
++        follow_redirects=True,
++    )
+     assert response.status_code == 200
+-    
+-    with app.app_context():
+-        user = User.query.filter_by(email='acc@example.com').first()
+-        # Проверка на всякий случай, чтобы не было None
+-        assert user is not None 
+-        
+-        account = Account.query.filter_by(user_id=user.id).first()
+-        assert account is not None
+-        assert account.name == 'Моя карта'
+-        assert float(account.initial_balance) == 500.0
++    assert "Счёт успешно создан".encode() in response.data
++
++    user = User.query.filter_by(email="acc@example.com").first()
++    account = Account.query.filter_by(user_id=user.id).first()
++    assert account.name == "Моя карта"
++    assert float(account.initial_balance) == 500.0
++
++
++def test_create_account_validation(auth, client):
++    auth()
++
++    for data in (
++        {"name": "", "type": "card", "initial_balance": "0"},
++        {"name": "X", "type": "bitcoin", "initial_balance": "0"},
++        {"name": "X", "type": "card", "initial_balance": "abc"},
++        {"name": "X", "type": "card", "initial_balance": "1.234"},
++        {"name": "X", "type": "card", "initial_balance": "99999999999999"},
++    ):
++        response = client.post("/account/create", data=data)
++        assert response.status_code == 200, data  # форма перерисована с ошибкой
++    assert Account.query.count() == 0
++
+ 
+ def test_dashboard_requires_login(client):
+-    # Пытаемся зайти на страницу счетов без входа
+-    response = client.get('/dashboard', follow_redirects=True)
+-    # Должно перекинуть на страницу входа
+-    assert b'\xd0\x92\xd1\x85\xd0\xbe\xd0\xb4' in response.data # Слово "Вход" в байтах
+\ No newline at end of file
++    response = client.get("/dashboard", follow_redirects=True)
++    assert "Вход".encode() in response.data or "С возвращением".encode() in response.data
++
++
++def test_dashboard_shows_current_balance_not_initial(auth, client):
++    auth()
++    user = User.query.first()
++    account = Account(user_id=user.id, name="Карта", type="card", initial_balance=Decimal("1000"))
++    from app.extensions import db
++
++    db.session.add(account)
++    db.session.commit()
++
++    food = Category.query.filter_by(user_id=user.id, name="Еда").first()
++    salary = Category.query.filter_by(user_id=user.id, name="Зарплата").first()
++    add_transaction(user.id, account.id, food.id, "250.50", "expense")
++    add_transaction(user.id, account.id, salary.id, "5000", "income")
++
++    assert calculate_account_balance(user.id, account.id) == Decimal("5749.50")
++
++    page = client.get("/dashboard")
++    assert "5 749.50".encode() in page.data
++
++
++def test_add_and_delete_category(auth, client):
++    auth()
++
++    client.post("/categories/add", data={"name": "Кафе", "kind": "expense"})
++    category = Category.query.filter_by(name="Кафе").first()
++    assert category is not None
++
++    # дубликат не создаётся
++    client.post("/categories/add", data={"name": "Кафе", "kind": "expense"})
++    assert Category.query.filter_by(name="Кафе").count() == 1
++
++    client.post(f"/categories/{category.id}/delete")
++    assert Category.query.filter_by(name="Кафе").first() is None
++
++
++def test_cannot_delete_category_in_use(auth, client):
++    auth()
++    user = User.query.first()
++    from app.extensions import db
++
++    account = Account(user_id=user.id, name="Нал", type="cash", initial_balance=0)
++    db.session.add(account)
++    db.session.commit()
++    food = Category.query.filter_by(user_id=user.id, name="Еда").first()
++    add_transaction(user.id, account.id, food.id, "10", "expense")
++
++    response = client.post(f"/categories/{food.id}/delete", follow_redirects=True)
++    assert "Нельзя удалить категорию".encode() in response.data
++    assert db.session.get(Category, food.id) is not None
++
++
++def test_cannot_delete_foreign_category(auth, client):
++    auth("a@example.com")
++    client.post("/logout")
++    auth("b@example.com")
++    owner_a = User.query.filter_by(email="a@example.com").first()
++    foreign = Category.query.filter_by(user_id=owner_a.id).first()
++
++    assert client.post(f"/categories/{foreign.id}/delete").status_code == 404
+diff --git a/tests/test_auth.py b/tests/test_auth.py
+index ea79465..91e5b21 100644
+--- a/tests/test_auth.py
++++ b/tests/test_auth.py
+@@ -1,21 +1,200 @@
+-from app.models import User, Category
++import re
++
++import pytest
++from itsdangerous import URLSafeTimedSerializer
++
++from app.auth import generate_reset_token, verify_reset_token
++from app.extensions import mail
++from app.models import Category, User
++
++
++def register(client, email="test@example.com", password="password123", confirm=None):
++    return client.post(
++        "/register",
++        data={
++            "email": email,
++            "password": password,
++            "confirm_password": password if confirm is None else confirm,
++        },
++        follow_redirects=True,
++    )
++
+ 
+ def test_register_user_and_create_categories(client, app):
+-    # Отправляем POST-запрос на регистрацию
+-    response = client.post('/register', data={
+-        'email': 'test@example.com',
+-        'password': 'password123',
+-        'confirm_password': 'password123'
+-    }, follow_redirects=True)
+-    
++    response = register(client)
+     assert response.status_code == 200
+-    
+-    # Проверяем, что пользователь создался
+-    with app.app_context():
+-        user = User.query.filter_by(email='test@example.com').first()
+-        assert user is not None
+-        
+-        # Проверяем, что категории создались автоматически
+-        categories = Category.query.filter_by(user_id=user.id).all()
+-        assert len(categories) == 3
+-        assert any(c.name == 'Еда' for c in categories)
+\ No newline at end of file
++    assert "Регистрация успешна".encode() in response.data
++
++    user = User.query.filter_by(email="test@example.com").first()
++    assert user is not None
++    assert user.password_hash != "password123"
++
++    categories = Category.query.filter_by(user_id=user.id).all()
++    assert len(categories) == 3
++    assert any(c.name == "Еда" for c in categories)
++
++
++def test_register_duplicate_email_is_case_insensitive(client):
++    register(client, "dup@example.com")
++    response = register(client, "DUP@Example.com")
++    assert "Этот email уже занят".encode() in response.data
++    assert User.query.count() == 1
++
++
++@pytest.mark.parametrize(
++    "email,password,confirm,message",
++    [
++        ("not-an-email", "password123", "password123", "корректный email"),
++        ("ok@example.com", "123", "123", "минимум 6 символов"),
++        ("ok@example.com", "password123", "other-pass", "Пароли не совпадают"),
++    ],
++)
++def test_register_validation_errors_are_shown(client, email, password, confirm, message):
++    response = register(client, email, password, confirm)
++    assert message.encode() in response.data
++    assert User.query.count() == 0
++
++
++def test_login_success_and_wrong_password(client):
++    register(client, "login@example.com")
++
++    bad = client.post("/login", data={"email": "login@example.com", "password": "wrong-pass"})
++    assert bad.status_code == 200
++    assert "Неверный email или пароль".encode() in bad.data
++
++    good = client.post("/login", data={"email": "LOGIN@example.com", "password": "password123"})
++    assert good.status_code == 302
++    assert good.headers["Location"].endswith("/dashboard")
++
++
++def test_login_redirects_to_next_only_for_local_urls(client):
++    register(client, "next@example.com")
++
++    response = client.post(
++        "/login?next=/transactions",
++        data={"email": "next@example.com", "password": "password123"},
++    )
++    assert response.headers["Location"].endswith("/transactions")
++
++
++def test_login_blocks_open_redirect(client):
++    register(client, "evil@example.com")
++
++    response = client.post(
++        "/login?next=https://evil.example.org/phish",
++        data={"email": "evil@example.com", "password": "password123"},
++    )
++    assert response.headers["Location"].endswith("/dashboard")
++
++
++def test_logout_requires_post(auth, client):
++    auth()
++    assert client.get("/logout").status_code == 405
++
++    response = client.post("/logout")
++    assert response.status_code == 302
++    assert client.get("/dashboard").status_code == 302  # снова нужен вход
++
++
++def test_protected_pages_redirect_anonymous(client):
++    for url in ["/dashboard", "/transactions", "/budgets", "/analytics", "/settings"]:
++        response = client.get(url)
++        assert response.status_code == 302
++        assert "/login" in response.headers["Location"]
++
++
++def test_change_password(auth, client):
++    auth("chg@example.com", "oldpass123")
++
++    wrong = client.post(
++        "/change-password",
++        data={"old_password": "nope", "new_password": "newpass123", "confirm_password": "newpass123"},
++    )
++    assert "Неверный старый пароль".encode() in wrong.data
++
++    ok = client.post(
++        "/change-password",
++        data={"old_password": "oldpass123", "new_password": "newpass123", "confirm_password": "newpass123"},
++    )
++    assert ok.status_code == 302
++    assert User.query.filter_by(email="chg@example.com").first().check_password("newpass123")
++
++
++# --- сброс пароля ---------------------------------------------------------
++
++def test_reset_request_sends_email_with_working_link(client, app):
++    register(client, "reset@example.com", "oldpass123")
++
++    with mail.record_messages() as outbox:
++        response = client.post("/reset-password", data={"email": "reset@example.com"}, follow_redirects=True)
++
++    assert "мы отправили".encode() in response.data
++    assert len(outbox) == 1
++    assert outbox[0].recipients == ["reset@example.com"]
++
++    link = re.search(r"http://\S+/reset-password/\S+", outbox[0].body).group(0)
++    path = link.split("localhost", 1)[1]
++
++    assert client.get(path).status_code == 200
++
++    done = client.post(
++        path,
++        data={"new_password": "brandnew123", "confirm_password": "brandnew123"},
++        follow_redirects=True,
++    )
++    assert "Пароль обновлён".encode() in done.data
++    assert User.query.filter_by(email="reset@example.com").first().check_password("brandnew123")
++
++    # токен одноразовый: после смены пароля ссылка больше не работает
++    again = client.get(path, follow_redirects=True)
++    assert "недействительна или устарела".encode() in again.data
++
++
++def test_reset_request_does_not_reveal_whether_email_exists(client):
++    register(client, "known@example.com")
++
++    with mail.record_messages() as outbox:
++        known = client.post("/reset-password", data={"email": "known@example.com"}, follow_redirects=True)
++        unknown = client.post("/reset-password", data={"email": "ghost@example.com"}, follow_redirects=True)
++
++    assert len(outbox) == 1  # письмо ушло только существующему пользователю
++    flash_re = re.compile("мы отправили".encode())
++    assert flash_re.search(known.data) and flash_re.search(unknown.data)
++
++
++def test_reset_token_rejects_garbage_and_forged_tokens(client, app):
++    register(client, "forge@example.com")
++    user = User.query.filter_by(email="forge@example.com").first()
++
++    assert verify_reset_token("garbage") is None
++
++    # Раньше токены подписывались строкой 'SECRET_KEY' — такая подделка не должна проходить.
++    forged = URLSafeTimedSerializer("SECRET_KEY").dumps(
++        {"id": user.id, "ph": user.password_hash[-12:]}, salt="password-reset-salt"
++    )
++    assert verify_reset_token(forged) is None
++
++    assert verify_reset_token(generate_reset_token(user)) is user
++
++
++def test_reset_token_expires(client, app):
++    register(client, "old@example.com")
++    user = User.query.filter_by(email="old@example.com").first()
++    token = generate_reset_token(user)
++
++    app.config["PASSWORD_RESET_MAX_AGE"] = -1  # любой токен уже «просрочен»
++    assert verify_reset_token(token) is None
++
++
++# --- CSRF -----------------------------------------------------------------
++
++def test_csrf_protects_state_changing_posts(app):
++    app.config["WTF_CSRF_ENABLED"] = True
++    client = app.test_client()
++    app.config["WTF_CSRF_ENABLED"] = False
++    client.post("/register", data={"email": "c@example.com", "password": "password123", "confirm_password": "password123"})
++    client.post("/login", data={"email": "c@example.com", "password": "password123"})
++    app.config["WTF_CSRF_ENABLED"] = True
++
++    assert client.post("/logout").status_code == 400
++    assert client.post("/transactions/1/delete").status_code == 400
+-- 
+2.43.0
+
+
+From 5e637ab8962b0d7a341a1d6bd50eb912b789e76d Mon Sep 17 00:00:00 2001
+From: Claude <claude@anthropic.com>
+Date: Sun, 20 Dec 2026 21:35:27 +0000
+Subject: [PATCH 3/7] =?UTF-8?q?=D0=9E=D0=BF=D0=B5=D1=80=D0=B0=D1=86=D0=B8?=
+ =?UTF-8?q?=D0=B8:=20=D1=80=D0=B5=D0=B4=D0=B0=D0=BA=D1=82=D0=B8=D1=80?=
+ =?UTF-8?q?=D0=BE=D0=B2=D0=B0=D0=BD=D0=B8=D0=B5,=20=D1=81=D0=B5=D1=80?=
+ =?UTF-8?q?=D0=B2=D0=B5=D1=80=D0=BD=D1=8B=D0=B9=20=D0=BF=D0=BE=D0=B8=D1=81?=
+ =?UTF-8?q?=D0=BA=20=D0=B8=20=D1=84=D0=B8=D0=BB=D1=8C=D1=82=D1=80=D1=8B,?=
+ =?UTF-8?q?=20=D0=BF=D0=B0=D0=B3=D0=B8=D0=BD=D0=B0=D1=86=D0=B8=D1=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- добавлено редактирование операции (раньше был только add/delete)
+- убраны захардкоженные демо-строки из шаблона операций
+- поиск и фильтры (тип, категория, счёт, период) работают на сервере по всем
+  страницам; клиентский фильтр, видевший только текущие 10 строк, удалён
+- список категорий в фильтре берётся из БД, а не жёстко «Еда/Зарплата/Транспорт»
+- пагинация Bootstrap с сохранением фильтров в ссылках
+- сетка таблицы исправлена: у строки 5 колонок, а в CSS было 4, и кнопка
+  «Удалить» уезжала на новую строку
+- форма операции: список категорий зависит от типа, ошибки валидации
+  выводятся под полями, дата по умолчанию — сейчас
+- сообщения валидации WTForms переведены на русский
+- сумма округляется до копеек, SQL LIKE экранирует % и _
+---
+ app/forms.py                        |  34 ++--
+ app/routes.py                       | 152 +++++++++++++++--
+ app/static/css/style.css            |  41 ++++-
+ app/static/js/main.js               |  67 +++-----
+ app/templates/_macros.html          |   2 +-
+ app/templates/transaction_form.html |  49 ++----
+ app/templates/transactions.html     | 157 +++++++-----------
+ app/transaction.py                  |  50 ++++--
+ tests/test_finance.py               |   1 -
+ tests/test_transactions.py          | 247 ++++++++++++++++++++++++++++
+ 10 files changed, 587 insertions(+), 213 deletions(-)
+ create mode 100644 tests/test_transactions.py
+
+diff --git a/app/forms.py b/app/forms.py
+index cff0942..c13fa3b 100644
+--- a/app/forms.py
++++ b/app/forms.py
+@@ -11,6 +11,7 @@ from wtforms import (
+     SubmitField,
+ )
+ from wtforms.fields import SelectChoice, SelectField
++from wtforms.meta import DefaultMeta
+ from wtforms.validators import (
+     DataRequired,
+     Email,
+@@ -22,6 +23,19 @@ from wtforms.validators import (
+     ValidationError,
+ )
+ 
++class BaseForm(FlaskForm):
++    """Базовая форма: стандартные сообщения WTForms показываем по-русски."""
++
++    class Meta(FlaskForm.Meta):
++        locales = ["ru"]
++        cache_translations = True
++
++        # FlaskForm по умолчанию берёт переводы у Flask-Babel (его у нас нет),
++        # поэтому явно просим стандартный механизм WTForms.
++        def get_translations(self, form):
++            return DefaultMeta.get_translations(self, form)
++
++
+ MAX_AMOUNT = 9_999_999_999.99  # предел для Numeric(12, 2)
+ 
+ MONTHS = [
+@@ -48,7 +62,7 @@ def month_choices():
+ 
+ # --- Аутентификация -------------------------------------------------------
+ 
+-class RegisterForm(FlaskForm):
++class RegisterForm(BaseForm):
+     email = StringField(
+         "Email",
+         filters=[normalize_email],
+@@ -65,7 +79,7 @@ class RegisterForm(FlaskForm):
+     submit = SubmitField("Зарегистрироваться")
+ 
+ 
+-class LoginForm(FlaskForm):
++class LoginForm(BaseForm):
+     email = StringField(
+         "Email",
+         filters=[normalize_email],
+@@ -75,7 +89,7 @@ class LoginForm(FlaskForm):
+     submit = SubmitField("Войти")
+ 
+ 
+-class ChangePasswordForm(FlaskForm):
++class ChangePasswordForm(BaseForm):
+     old_password = PasswordField("Старый пароль", validators=[DataRequired()])
+     new_password = PasswordField(
+         "Новый пароль",
+@@ -88,7 +102,7 @@ class ChangePasswordForm(FlaskForm):
+     submit = SubmitField("Сменить пароль")
+ 
+ 
+-class RequestResetForm(FlaskForm):
++class RequestResetForm(BaseForm):
+     email = StringField(
+         "Email",
+         filters=[normalize_email],
+@@ -97,7 +111,7 @@ class RequestResetForm(FlaskForm):
+     submit = SubmitField("Запросить сброс пароля")
+ 
+ 
+-class ResetPasswordForm(FlaskForm):
++class ResetPasswordForm(BaseForm):
+     new_password = PasswordField(
+         "Новый пароль",
+         validators=[DataRequired(), Length(min=6, message="Пароль — минимум 6 символов.")],
+@@ -111,7 +125,7 @@ class ResetPasswordForm(FlaskForm):
+ 
+ # --- Счета и категории ----------------------------------------------------
+ 
+-class AccountForm(FlaskForm):
++class AccountForm(BaseForm):
+     name = StringField(
+         "Название счёта",
+         filters=[lambda v: v.strip() if isinstance(v, str) else v],
+@@ -133,7 +147,7 @@ class AccountForm(FlaskForm):
+     submit = SubmitField("Сохранить")
+ 
+ 
+-class CategoryForm(FlaskForm):
++class CategoryForm(BaseForm):
+     name = StringField(
+         "Название категории",
+         filters=[lambda v: v.strip() if isinstance(v, str) else v],
+@@ -148,7 +162,7 @@ class CategoryForm(FlaskForm):
+ 
+ # --- Операции -------------------------------------------------------------
+ 
+-class TransactionForm(FlaskForm):
++class TransactionForm(BaseForm):
+     kind = SelectField(
+         "Тип операции",
+         choices=[SelectChoice("income", "Доход"), SelectChoice("expense", "Расход")],
+@@ -174,7 +188,7 @@ class TransactionForm(FlaskForm):
+     submit = SubmitField("Добавить операцию")
+ 
+ 
+-class ImportCSVForm(FlaskForm):
++class ImportCSVForm(BaseForm):
+     account_id = SelectField("Счёт", coerce=int, validators=[DataRequired()])
+     file = FileField(
+         "CSV-файл",
+@@ -185,7 +199,7 @@ class ImportCSVForm(FlaskForm):
+ 
+ # --- Бюджеты --------------------------------------------------------------
+ 
+-class BudgetForm(FlaskForm):
++class BudgetForm(BaseForm):
+     category_id = SelectField("Категория расходов", coerce=int, validators=[DataRequired()])
+     amount = DecimalField(
+         "Лимит",
+diff --git a/app/routes.py b/app/routes.py
+index 164f9f3..46cb48f 100644
+--- a/app/routes.py
++++ b/app/routes.py
+@@ -1,8 +1,9 @@
+-from datetime import date
++from datetime import date, datetime
+ from decimal import Decimal
+ 
+ from flask import (
+     Blueprint,
++    current_app,
+     flash,
+     redirect,
+     render_template,
+@@ -10,6 +11,7 @@ from flask import (
+     url_for,
+ )
+ from flask_login import current_user, login_required, login_user, logout_user
++from wtforms.fields import SelectChoice
+ from sqlalchemy.exc import IntegrityError
+ 
+ from app.analytics import (
+@@ -32,7 +34,12 @@ from app.forms import (
+     TransactionForm,
+ )
+ from app.models import Account, Category, User
+-from app.transaction import add_transaction, get_account_balances, get_transactions
++from app.transaction import (
++    add_transaction,
++    get_account_balances,
++    get_transactions,
++    update_transaction,
++)
+ 
+ main_bp = Blueprint("main", __name__)
+ 
+@@ -265,38 +272,111 @@ def settings():
+     return render_template("settings.html")
+ 
+ 
+-# --- ОПЕРАЦИИ (пока без изменений, обновятся следующими коммитами) --------
++# --- ОПЕРАЦИИ -------------------------------------------------------------
++def _parse_date(value):
++    try:
++        return datetime.strptime(value, "%Y-%m-%d").date()
++    except (TypeError, ValueError):
++        return None
++
++
++def _parse_int(value):
++    try:
++        return int(value)
++    except (TypeError, ValueError):
++        return None
++
++
+ @main_bp.route("/transactions")
+ @login_required
+ def transactions():
+     page = request.args.get("page", 1, type=int)
+-    transactions_page = get_transactions(user_id=current_user.id, page=page)
+-    categories = Category.query.filter_by(user_id=current_user.id).all()
+-    categories_by_id = {category.id: category.name for category in categories}
++
++    # Фильтры берём из строки запроса (GET), чтобы их можно было сохранить
++    # в закладке и чтобы пагинация работала вместе с поиском.
++    search = request.args.get("q", "").strip()
++    kind = request.args.get("kind", "")
++    category_id = _parse_int(request.args.get("category_id"))
++    account_id = _parse_int(request.args.get("account_id"))
++    date_from = _parse_date(request.args.get("date_from"))
++    date_to = _parse_date(request.args.get("date_to"))
++
++    transactions_page = get_transactions(
++        user_id=current_user.id,
++        page=page,
++        per_page=current_app.config["TRANSACTIONS_PER_PAGE"],
++        search=search or None,
++        category_id=category_id,
++        account_id=account_id,
++        kind=kind or None,
++        date_from=date_from,
++        date_to=date_to,
++    )
++
++    filters = {
++        key: value
++        for key, value in {
++            "q": search,
++            "kind": kind if kind in ("income", "expense") else "",
++            "category_id": category_id,
++            "account_id": account_id,
++            "date_from": date_from.isoformat() if date_from else "",
++            "date_to": date_to.isoformat() if date_to else "",
++        }.items()
++        if value not in ("", None)
++    }
++
+     return render_template(
+         "transactions.html",
+         transactions=transactions_page.items,
+         pagination=transactions_page,
+-        categories_by_id=categories_by_id,
++        filters=filters,
++        categories=Category.query.filter_by(user_id=current_user.id)
++        .order_by(Category.name).all(),
++        accounts=Account.query.filter_by(user_id=current_user.id)
++        .order_by(Account.name).all(),
+     )
+ 
+ 
+-@main_bp.route("/transactions/add", methods=["GET", "POST"])
+-@login_required
+-def add_transaction_page():
+-    form = TransactionForm()
+-    accounts = Account.query.filter_by(user_id=current_user.id).all()
+-    categories = Category.query.filter_by(user_id=current_user.id).all()
++def _prepare_transaction_form(form):
++    """Заполняет списки счетов и категорий. Возвращает False, если нечего выбирать."""
++    accounts = Account.query.filter_by(user_id=current_user.id).order_by(Account.name).all()
++    categories = (
++        Category.query.filter_by(user_id=current_user.id)
++        .order_by(Category.kind, Category.name)
++        .all()
++    )
+ 
+-    form.account_id.choices = [(a.id, a.name) for a in accounts]
++    form.account_id.choices = [SelectChoice(a.id, a.name) for a in accounts]
+     form.category_id.choices = [
+-        (c.id, f"{c.name} ({'доход' if c.kind == 'income' else 'расход'})")
++        SelectChoice(
++            c.id,
++            f"{c.name} ({'доход' if c.kind == 'income' else 'расход'})",
++            render_kw={"data-kind": c.kind},
++        )
+         for c in categories
+     ]
+ 
+     if not accounts:
+         flash("Сначала создайте счёт.", "warning")
+         return redirect(url_for("main.create_account"))
++    if not categories:
++        flash("Сначала создайте хотя бы одну категорию.", "warning")
++        return redirect(url_for("main.dashboard"))
++    return None
++
++
++@main_bp.route("/transactions/add", methods=["GET", "POST"])
++@login_required
++def add_transaction_page():
++    form = TransactionForm()
++
++    missing = _prepare_transaction_form(form)
++    if missing:
++        return missing
++
++    if request.method == "GET":
++        form.date.data = datetime.now().replace(second=0, microsecond=0)
+ 
+     if form.validate_on_submit():
+         try:
+@@ -307,14 +387,52 @@ def add_transaction_page():
+                 amount=form.amount.data,
+                 kind=form.kind.data,
+                 date=form.date.data,
+-                comment=form.comment.data,
++                comment=form.comment.data or None,
+             )
+             flash("Операция успешно добавлена!", "success")
+             return redirect(url_for("main.transactions"))
+         except ValueError as error:
+             flash(str(error), "danger")
+ 
+-    return render_template("transaction_form.html", form=form)
++    return render_template(
++        "transaction_form.html", form=form, title="Новая операция", is_edit=False
++    )
++
++
++@main_bp.route("/transactions/<int:transaction_id>/edit", methods=["GET", "POST"])
++@login_required
++def edit_transaction_page(transaction_id):
++    transaction = Transaction.query.filter_by(
++        id=transaction_id, user_id=current_user.id
++    ).first_or_404()
++
++    form = TransactionForm(obj=transaction)
++    form.submit.label.text = "Сохранить изменения"
++
++    missing = _prepare_transaction_form(form)
++    if missing:
++        return missing
++
++    if form.validate_on_submit():
++        try:
++            update_transaction(
++                current_user.id,
++                transaction.id,
++                account_id=form.account_id.data,
++                category_id=form.category_id.data,
++                amount=form.amount.data,
++                kind=form.kind.data,
++                date=form.date.data,
++                comment=form.comment.data or None,
++            )
++            flash("Операция обновлена.", "success")
++            return redirect(url_for("main.transactions"))
++        except ValueError as error:
++            flash(str(error), "danger")
++
++    return render_template(
++        "transaction_form.html", form=form, title="Редактирование операции", is_edit=True
++    )
+ 
+ 
+ @main_bp.route("/transactions/<int:transaction_id>/delete", methods=["POST"])
+diff --git a/app/static/css/style.css b/app/static/css/style.css
+index 9eb7eb3..deeca2e 100644
+--- a/app/static/css/style.css
++++ b/app/static/css/style.css
+@@ -376,10 +376,10 @@ body {
+ .transactions-table-header,
+ .transactions-table-row {
+     display: grid;
+-    grid-template-columns: 2fr 1fr 1fr 1fr;
++    grid-template-columns: 2fr 1.2fr 1.2fr 1.3fr 1.3fr auto;
+     align-items: center;
+     gap: 15px;
+-    min-width: 650px;
++    min-width: 860px;
+ }
+ 
+ .transactions-table-header {
+@@ -1234,3 +1234,40 @@ a.settings-btn {
+     align-items: center;
+     gap: 15px;
+ }
++
++.transaction-filters {
++    flex-wrap: wrap;
++    align-items: stretch;
++}
++
++.transaction-filters .date-filter {
++    flex: 0 0 auto;
++    min-width: 0;
++    color-scheme: dark;
++}
++
++.row-actions {
++    display: flex;
++    gap: 8px;
++    justify-content: flex-end;
++}
++
++.empty-state {
++    color: var(--text-muted);
++    font-size: 14px;
++    padding: 30px 0;
++    text-align: center;
++}
++
++.pagination {
++    --bs-pagination-bg: var(--bg-card);
++    --bs-pagination-border-color: var(--border);
++    --bs-pagination-color: var(--text-main);
++    --bs-pagination-hover-bg: var(--bg-card-hover);
++    --bs-pagination-hover-color: var(--text-main);
++    --bs-pagination-hover-border-color: var(--border);
++    --bs-pagination-active-bg: var(--accent);
++    --bs-pagination-active-border-color: var(--accent);
++    --bs-pagination-disabled-bg: var(--bg-card);
++    --bs-pagination-disabled-border-color: var(--border);
++}
+diff --git a/app/static/js/main.js b/app/static/js/main.js
+index d3c88b5..012e763 100644
+--- a/app/static/js/main.js
++++ b/app/static/js/main.js
+@@ -1,49 +1,36 @@
+-
+ document.addEventListener("DOMContentLoaded", () => {
+     // Подсветка активной страницы
+     const currentPath = window.location.pathname;
+-    const navLinks = document.querySelectorAll("a.nav-link");
+ 
+-    navLinks.forEach(link => {
++    document.querySelectorAll("a.nav-link").forEach(link => {
+         const linkPath = new URL(link.href).pathname;
+-
+-        link.classList.remove("active");
+-
+-        if (linkPath === currentPath) {
+-            link.classList.add("active");
+-        }
++        link.classList.toggle("active", linkPath === currentPath);
+     });
+ 
+-    // Поиск и фильтрация операций
+-    const searchInput = document.getElementById("transactionSearch");
+-    const typeFilter = document.getElementById("typeFilter");
+-    const categoryFilter = document.getElementById("categoryFilter");
+-    const transactionRows = document.querySelectorAll(".transactions-table-row");
+-
+-    if (!searchInput || !typeFilter || !categoryFilter || transactionRows.length === 0) {
+-        return;
+-    }
+-
+-    function filterTransactions() {
+-        const searchValue = searchInput.value.trim().toLowerCase();
+-        const selectedType = typeFilter.value;
+-        const selectedCategory = categoryFilter.value;
+-
+-        transactionRows.forEach(row => {
+-            const name = row.children[0].textContent.toLowerCase();
+-            const category = row.children[1].textContent.trim();
+-            const type = row.dataset.type;
+-
+-            const matchesSearch = name.includes(searchValue);
+-            const matchesType = selectedType === "all" || type === selectedType;
+-            const matchesCategory = selectedCategory === "all" || category === selectedCategory;
+-
+-            row.style.display =
+-                matchesSearch && matchesType && matchesCategory ? "" : "none";
+-        });
++    // Форма операции: показываем только категории выбранного типа (доход/расход)
++    const kindSelect = document.getElementById("kind");
++    const categorySelect = document.getElementById("category_id");
++
++    if (kindSelect && categorySelect) {
++        const options = Array.from(categorySelect.options);
++
++        const syncCategories = () => {
++            options.forEach(option => {
++                const matches = option.dataset.kind === kindSelect.value;
++                option.hidden = !matches;
++                option.disabled = !matches;
++            });
++
++            const selected = categorySelect.selectedOptions[0];
++            if (!selected || selected.disabled) {
++                const firstAvailable = options.find(option => !option.disabled);
++                if (firstAvailable) {
++                    categorySelect.value = firstAvailable.value;
++                }
++            }
++        };
++
++        kindSelect.addEventListener("change", syncCategories);
++        syncCategories();
+     }
+-
+-    searchInput.addEventListener("input", filterTransactions);
+-    typeFilter.addEventListener("change", filterTransactions);
+-    categoryFilter.addEventListener("change", filterTransactions);
+ });
+diff --git a/app/templates/_macros.html b/app/templates/_macros.html
+index a0e554a..8f09030 100644
+--- a/app/templates/_macros.html
++++ b/app/templates/_macros.html
+@@ -33,7 +33,7 @@
+ {% endmacro %}
+ 
+ {# Пагинация Bootstrap: endpoint + параметры фильтров #}
+-{% macro pagination(pagination, endpoint) %}
++{% macro render_pagination(pagination, endpoint) %}
+     {% if pagination.pages > 1 %}
+     <nav aria-label="Страницы">
+         <ul class="pagination justify-content-center mb-0">
+diff --git a/app/templates/transaction_form.html b/app/templates/transaction_form.html
+index 30bc635..76304d1 100644
+--- a/app/templates/transaction_form.html
++++ b/app/templates/transaction_form.html
+@@ -1,15 +1,15 @@
+-
+ {% extends "base.html" %}
++{% from "_macros.html" import form_field %}
+ 
+-{% block title %}Добавить операцию — FinanceTracker{% endblock %}
+-{% block page_title %}Добавить операцию{% endblock %}
++{% block title %}{{ title }} — FinanceTracker{% endblock %}
++{% block page_title %}{{ title }}{% endblock %}
+ 
+ {% block content %}
+ 
+ <div class="transaction-form-page">
+ 
+     <div class="transaction-form-header">
+-        <h2>Новая операция</h2>
++        <h2>{{ title }}</h2>
+         <p>Заполните информацию о доходе или расходе</p>
+     </div>
+ 
+@@ -19,45 +19,18 @@
+             {{ form.hidden_tag() }}
+ 
+             <div class="transaction-form-grid">
+-
+-                <div class="transaction-form-field">
+-                    {{ form.kind.label }}
+-                    {{ form.kind(class="transaction-form-control") }}
+-                </div>
+-
+-                <div class="transaction-form-field">
+-                    {{ form.account_id.label }}
+-                    {{ form.account_id(class="transaction-form-control") }}
+-                </div>
+-
+-                <div class="transaction-form-field">
+-                    {{ form.category_id.label }}
+-                    {{ form.category_id(class="transaction-form-control") }}
+-                </div>
+-
+-                <div class="transaction-form-field">
+-                    {{ form.amount.label }}
+-                    {{ form.amount(class="transaction-form-control", placeholder="0.00") }}
+-                </div>
+-
+-                <div class="transaction-form-field full-width">
+-                    {{ form.date.label }}
+-                    {{ form.date(class="transaction-form-control") }}
+-                </div>
+-
+-                <div class="transaction-form-field full-width">
+-                    {{ form.comment.label }}
+-                    {{ form.comment(class="transaction-form-control", placeholder="Например, покупка продуктов") }}
+-                </div>
+-
++                {{ form_field(form.kind) }}
++                {{ form_field(form.account_id) }}
++                {{ form_field(form.category_id) }}
++                {{ form_field(form.amount, placeholder="0.00", step="0.01", min="0.01", inputmode="decimal") }}
++                {{ form_field(form.date, full=true) }}
++                {{ form_field(form.comment, full=true, placeholder="Например, покупка продуктов") }}
+             </div>
+ 
+             <div class="transaction-form-actions">
+                 {{ form.submit(class="add-transaction-btn") }}
+ 
+-                <a href="{{ url_for('main.transactions') }}" class="transaction-cancel-btn">
+-                    Отмена
+-                </a>
++                <a href="{{ url_for('main.transactions') }}" class="transaction-cancel-btn">Отмена</a>
+             </div>
+ 
+         </form>
+diff --git a/app/templates/transactions.html b/app/templates/transactions.html
+index 9c55b23..eaada8e 100644
+--- a/app/templates/transactions.html
++++ b/app/templates/transactions.html
+@@ -1,5 +1,5 @@
+-
+ {% extends "base.html" %}
++{% from "_macros.html" import render_pagination %}
+ 
+ {% block title %}Операции — FinanceTracker{% endblock %}
+ {% block page_title %}Операции{% endblock %}
+@@ -14,139 +14,110 @@
+             <p>История ваших доходов и расходов</p>
+         </div>
+ 
+-        <a href="{{ url_for('main.add_transaction_page') }}" class="add-transaction-btn">
+-            + Добавить операцию
+-        </a>
++        <div class="d-flex gap-2 flex-wrap">
++            <a href="{{ url_for('main.add_transaction_page') }}" class="add-transaction-btn">
++                + Добавить операцию
++            </a>
++        </div>
+     </div>
+ 
+-    <div class="transaction-filters">
++    <form method="GET" action="{{ url_for('main.transactions') }}" class="transaction-filters">
+ 
+-        <input
+-            type="text"
+-            id="transactionSearch"
+-            placeholder="Поиск операций..."
+-        >
++        <input type="text" name="q" value="{{ filters.get('q', '') }}"
++               placeholder="Поиск по комментарию..." aria-label="Поиск">
+ 
+-        <select id="typeFilter">
+-            <option value="all">Все операции</option>
+-            <option value="income">Доходы</option>
+-            <option value="expense">Расходы</option>
++        <select name="kind" aria-label="Тип операции">
++            <option value="">Все операции</option>
++            <option value="income" {{ 'selected' if filters.get('kind') == 'income' }}>Доходы</option>
++            <option value="expense" {{ 'selected' if filters.get('kind') == 'expense' }}>Расходы</option>
+         </select>
+ 
+-        <select id="categoryFilter">
+-            <option value="all">Все категории</option>
+-            <option value="Еда">Еда</option>
+-            <option value="Зарплата">Зарплата</option>
+-            <option value="Транспорт">Транспорт</option>
++        <select name="category_id" aria-label="Категория">
++            <option value="">Все категории</option>
++            {% for category in categories %}
++                <option value="{{ category.id }}" {{ 'selected' if filters.get('category_id') == category.id }}>
++                    {{ category.name }}
++                </option>
++            {% endfor %}
+         </select>
+ 
+-    </div>
++        <select name="account_id" aria-label="Счёт">
++            <option value="">Все счета</option>
++            {% for account in accounts %}
++                <option value="{{ account.id }}" {{ 'selected' if filters.get('account_id') == account.id }}>
++                    {{ account.name }}
++                </option>
++            {% endfor %}
++        </select>
++
++        <input type="date" name="date_from" value="{{ filters.get('date_from', '') }}"
++               aria-label="Дата с" title="Дата с" class="date-filter">
++        <input type="date" name="date_to" value="{{ filters.get('date_to', '') }}"
++               aria-label="Дата по" title="Дата по" class="date-filter">
++
++        <button type="submit" class="add-transaction-btn">Найти</button>
++        {% if filters %}
++            <a href="{{ url_for('main.transactions') }}" class="btn btn-outline-secondary d-flex align-items-center">Сбросить</a>
++        {% endif %}
++    </form>
+ 
+     <div class="transactions-table">
+ 
+         <div class="transactions-table-header">
+-            <span>Название</span>
++            <span>Комментарий</span>
+             <span>Категория</span>
++            <span>Счёт</span>
+             <span>Дата</span>
+             <span>Сумма</span>
+             <span></span>
+         </div>
+ 
+-        <!-- Демонстрационные операции -->
+-
+-        <div class="transactions-table-row" data-type="expense">
+-            <span>Покупка продуктов</span>
+-            <span>Еда</span>
+-            <span>12.12.2026</span>
+-            <span class="negative">-2 500.00 ₽</span>
+-            <span></span>
+-        </div>
+-
+-        <div class="transactions-table-row" data-type="expense">
+-            <span>Поездка на автобусе</span>
+-            <span>Транспорт</span>
+-            <span>12.12.2026</span>
+-            <span class="negative">-60.00 ₽</span>
+-            <span></span>
+-        </div>
+-
+-        <div class="transactions-table-row" data-type="expense">
+-            <span>Покупка продуктов</span>
+-            <span>Еда</span>
+-            <span>13.12.2026</span>
+-            <span class="negative">-1 200.00 ₽</span>
+-            <span></span>
+-        </div>
+-
+-        <div class="transactions-table-row" data-type="income">
+-            <span>Зарплата</span>
+-            <span>Зарплата</span>
+-            <span>13.12.2026</span>
+-            <span class="positive">+45 000.00 ₽</span>
+-            <span></span>
+-        </div>
+-
+-        <div class="transactions-table-row" data-type="expense">
+-            <span>Поездка на такси</span>
+-            <span>Транспорт</span>
+-            <span>14.12.2026</span>
+-            <span class="negative">-450.00 ₽</span>
+-            <span></span>
+-        </div>
+-
+-        <div class="transactions-table-row" data-type="income">
+-            <span>Зарплата</span>
+-            <span>Зарплата</span>
+-            <span>14.12.2026</span>
+-            <span class="positive">+45 000.00 ₽</span>
+-            <span></span>
+-        </div>
+-
+-        <!-- Реальные операции из базы данных -->
+-
+         {% for transaction in transactions %}
+ 
+         <div class="transactions-table-row" data-type="{{ transaction.kind }}">
+ 
+-            <span>
+-                {{ transaction.comment or 'Операция' }}
+-            </span>
++            <span>{{ transaction.comment or 'Операция' }}</span>
+ 
+-            <span>
+-                {{ categories_by_id.get(transaction.category_id, 'Без категории') }}
+-            </span>
++            <span>{{ transaction.category.name }}</span>
+ 
+-            <span>
+-                {{ transaction.date.strftime('%d.%m.%Y') }}
+-            </span>
++            <span>{{ transaction.account.name }}</span>
++
++            <span>{{ transaction.date.strftime('%d.%m.%Y %H:%M') }}</span>
+ 
+             <span class="{{ 'positive' if transaction.kind == 'income' else 'negative' }}">
+-                {{ '+' if transaction.kind == 'income' else '-' }}{{ "%.2f"|format(transaction.amount) }} ₽
++                {{ '+' if transaction.kind == 'income' else '−' }}{{ transaction.amount|money }} {{ transaction.account.currency }}
+             </span>
+ 
+-            <span>
++            <span class="row-actions">
++                <a href="{{ url_for('main.edit_transaction_page', transaction_id=transaction.id) }}"
++                   class="btn btn-sm btn-outline-secondary">Изменить</a>
++
+                 <form method="POST"
+                       action="{{ url_for('main.delete_transaction', transaction_id=transaction.id) }}"
+                       onsubmit="return confirm('Удалить эту операцию?');">
+                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+-
+-                    <button type="submit" class="delete-transaction-btn">
+-                        Удалить
+-                    </button>
+-
++                    <button type="submit" class="btn btn-sm btn-outline-danger">Удалить</button>
+                 </form>
+             </span>
+ 
+         </div>
+ 
+-        {% endfor %}
++        {% else %}
+ 
+-        {% if not transactions %}
+-            <p>Реальных операций пока нет.</p>
+-        {% endif %}
++        <p class="empty-state">
++            {% if filters %}
++                По вашему запросу ничего не найдено.
++            {% else %}
++                Операций пока нет. Добавьте первую!
++            {% endif %}
++        </p>
++
++        {% endfor %}
+ 
+     </div>
+ 
++    {{ render_pagination(pagination, 'main.transactions', **filters) }}
++
+ </div>
+ 
+ {% endblock %}
+diff --git a/app/transaction.py b/app/transaction.py
+index 9c70b0c..7bc30ba 100644
+--- a/app/transaction.py
++++ b/app/transaction.py
+@@ -1,6 +1,8 @@
+ 
+-from decimal import Decimal, InvalidOperation
+-from datetime import datetime, timezone
++from datetime import datetime, timedelta, timezone
++from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
++
++from sqlalchemy.orm import joinedload
+ 
+ from .extensions import db
+ from .finance_models import Transaction
+@@ -19,6 +21,10 @@ def validate_transaction(user_id, account_id, category_id, amount, kind):
+     if not amount.is_finite() or amount <= 0:
+         raise ValueError("Сумма должна быть положительной")
+ 
++    amount = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
++    if amount <= 0:
++        raise ValueError("Сумма должна быть положительной")
++
+     account = Account.query.filter_by(
+         id=account_id,
+         user_id=user_id
+@@ -64,30 +70,52 @@ def add_transaction(user_id, account_id, category_id,
+     return transaction
+ 
+ 
++def _escape_like(value):
++    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
++
++
+ def get_transactions(user_id, page=1, per_page=10,
+                      search=None, category_id=None,
+-                     account_id=None, date_from=None,
+-                     date_to=None):
++                     account_id=None, kind=None,
++                     date_from=None, date_to=None):
++    """Операции пользователя с фильтрами и пагинацией.
+ 
+-    query = Transaction.query.filter_by(user_id=user_id)
++    date_from / date_to — объекты date, границы включительно.
++    """
++
++    query = Transaction.query.options(
++        joinedload(Transaction.category),
++        joinedload(Transaction.account),
++    ).filter(Transaction.user_id == user_id)
+ 
+     if search:
+-        query = query.filter(Transaction.comment.ilike(f"%{search}%"))
++        query = query.filter(
++            Transaction.comment.ilike(f"%{_escape_like(search)}%", escape="\\")
++        )
+ 
+     if category_id is not None:
+-        query = query.filter_by(category_id=category_id)
++        query = query.filter(Transaction.category_id == category_id)
+ 
+     if account_id is not None:
+-        query = query.filter_by(account_id=account_id)
++        query = query.filter(Transaction.account_id == account_id)
++
++    if kind in ("income", "expense"):
++        query = query.filter(Transaction.kind == kind)
+ 
+     if date_from:
+-        query = query.filter(Transaction.date >= date_from)
++        query = query.filter(
++            Transaction.date >= datetime.combine(date_from, datetime.min.time())
++        )
+ 
+     if date_to:
+-        query = query.filter(Transaction.date <= date_to)
++        query = query.filter(
++            Transaction.date
++            < datetime.combine(date_to, datetime.min.time()) + timedelta(days=1)
++        )
+ 
+     return query.order_by(
+-        Transaction.date.desc()
++        Transaction.date.desc(),
++        Transaction.id.desc()
+     ).paginate(
+         page=page,
+         per_page=per_page,
+diff --git a/tests/test_finance.py b/tests/test_finance.py
+index 54b0201..fcb6238 100644
+--- a/tests/test_finance.py
++++ b/tests/test_finance.py
+@@ -1,5 +1,4 @@
+ 
+-from decimal import Decimal
+ import pytest
+ 
+ from app.transaction import validate_transaction
+diff --git a/tests/test_transactions.py b/tests/test_transactions.py
+new file mode 100644
+index 0000000..f2c39ae
+--- /dev/null
++++ b/tests/test_transactions.py
+@@ -0,0 +1,247 @@
++from datetime import datetime
++from decimal import Decimal
++
++import pytest
++
++from app.extensions import db
++from app.finance_models import Transaction
++from app.models import Account, Category, User
++from app.transaction import add_transaction, get_transactions
++
++
++@pytest.fixture
++def setup(auth, client):
++    """Пользователь со счётом; возвращает (user, account, categories по имени)."""
++    auth()
++    user = User.query.first()
++    account = Account(user_id=user.id, name="Карта", type="card", initial_balance=Decimal("1000"))
++    db.session.add(account)
++    db.session.commit()
++    categories = {c.name: c for c in Category.query.filter_by(user_id=user.id)}
++    return user, account, categories
++
++
++def form_data(account, category, **overrides):
++    data = {
++        "kind": "expense",
++        "account_id": account.id,
++        "category_id": category.id,
++        "amount": "250.50",
++        "date": "2026-12-20T10:00",
++        "comment": "обед",
++    }
++    data.update(overrides)
++    return data
++
++
++def test_add_page_requires_account_first(auth, client):
++    auth()
++    response = client.get("/transactions/add", follow_redirects=True)
++    assert "Сначала создайте счёт".encode() in response.data
++
++
++def test_add_transaction(setup, client):
++    user, account, cats = setup
++    response = client.post(
++        "/transactions/add", data=form_data(account, cats["Еда"]), follow_redirects=True
++    )
++    assert "Операция успешно добавлена".encode() in response.data
++    assert "обед".encode() in response.data
++
++    t = Transaction.query.one()
++    assert t.amount == Decimal("250.50")
++    assert t.date == datetime(2026, 12, 20, 10, 0)
++
++
++def test_add_form_prefills_current_date(setup, client):
++    page = client.get("/transactions/add")
++    assert f'value="{datetime.now():%Y-%m-%dT}'.encode() in page.data
++
++
++@pytest.mark.parametrize(
++    "overrides,message",
++    [
++        ({"amount": "0"}, "Сумма должна быть от 0.01"),
++        ({"amount": "-5"}, "Сумма должна быть от 0.01"),
++        ({"amount": "abc"}, "Неверное десятичное число"),
++        ({"amount": "1.239"}, "Не более двух знаков"),
++        ({"amount": "99999999999999"}, "Сумма должна быть от 0.01"),
++        ({"amount": ""}, "Укажите сумму"),
++        ({"date": ""}, "Укажите дату"),
++        ({"kind": "transfer"}, "Неверный вариант"),
++        ({"comment": "x" * 300}, "255"),
++    ],
++)
++def test_add_transaction_validation_errors_are_shown(setup, client, overrides, message):
++    user, account, cats = setup
++    response = client.post("/transactions/add", data=form_data(account, cats["Еда"], **overrides))
++    assert response.status_code == 200
++    assert message.encode() in response.data
++    assert Transaction.query.count() == 0
++
++
++def test_category_kind_must_match_transaction_kind(setup, client):
++    user, account, cats = setup
++    response = client.post(
++        "/transactions/add",
++        data=form_data(account, cats["Зарплата"], kind="expense"),
++    )
++    assert "Тип категории не соответствует операции".encode() in response.data
++    assert Transaction.query.count() == 0
++
++
++def test_cannot_use_foreign_account(setup, client, app):
++    user, account, cats = setup
++    other = User(email="other@example.com")
++    other.set_password("password123")
++    db.session.add(other)
++    db.session.commit()
++    foreign = Account(user_id=other.id, name="Чужой", type="cash", initial_balance=0)
++    db.session.add(foreign)
++    db.session.commit()
++
++    response = client.post("/transactions/add", data=form_data(foreign, cats["Еда"]))
++    assert Transaction.query.count() == 0
++    assert response.status_code == 200
++
++
++def test_edit_transaction(setup, client):
++    user, account, cats = setup
++    t = add_transaction(user.id, account.id, cats["Еда"].id, "100", "expense", comment="старое")
++
++    page = client.get(f"/transactions/{t.id}/edit")
++    assert page.status_code == 200
++    assert "старое".encode() in page.data  # форма предзаполнена
++
++    response = client.post(
++        f"/transactions/{t.id}/edit",
++        data=form_data(account, cats["Еда"], amount="777.77", comment="новое"),
++        follow_redirects=True,
++    )
++    assert "Операция обновлена".encode() in response.data
++
++    db.session.refresh(t)
++    assert t.amount == Decimal("777.77")
++    assert t.comment == "новое"
++
++
++def test_edit_validation_error_keeps_data(setup, client):
++    user, account, cats = setup
++    t = add_transaction(user.id, account.id, cats["Еда"].id, "100", "expense")
++
++    response = client.post(f"/transactions/{t.id}/edit", data=form_data(account, cats["Еда"], amount="0"))
++    assert response.status_code == 200
++    db.session.refresh(t)
++    assert t.amount == Decimal("100.00")
++
++
++def test_delete_transaction(setup, client):
++    user, account, cats = setup
++    t = add_transaction(user.id, account.id, cats["Еда"].id, "100", "expense")
++
++    response = client.post(f"/transactions/{t.id}/delete", follow_redirects=True)
++    assert "Операция успешно удалена".encode() in response.data
++    assert Transaction.query.count() == 0
++
++
++def test_users_cannot_touch_each_others_transactions(setup, client, auth):
++    user, account, cats = setup
++    t = add_transaction(user.id, account.id, cats["Еда"].id, "100", "expense", comment="секрет")
++
++    client.post("/logout")
++    auth("intruder@example.com")
++
++    assert client.get(f"/transactions/{t.id}/edit").status_code == 404
++    assert client.post(f"/transactions/{t.id}/delete").status_code == 404
++    assert "секрет".encode() not in client.get("/transactions").data
++    assert Transaction.query.count() == 1
++
++
++def test_list_has_no_demo_rows(setup, client):
++    page = client.get("/transactions")
++    assert "Операций пока нет".encode() in page.data
++    assert "Покупка продуктов".encode() not in page.data
++
++
++def seed(user, account, cats, n):
++    for i in range(n):
++        add_transaction(
++            user.id, account.id, cats["Еда"].id, str(10 + i), "expense",
++            date=datetime(2026, 12, 1 + (i % 28), 12, 0), comment=f"покупка {i}",
++        )
++
++
++def test_pagination(setup, client):
++    user, account, cats = setup
++    seed(user, account, cats, 25)
++
++    first = client.get("/transactions")
++    assert first.data.count(b'class="transactions-table-row"') == 10
++    assert b"page-link" in first.data
++
++    third = client.get("/transactions?page=3")
++    assert third.data.count(b'class="transactions-table-row"') == 5
++
++    # страница за пределами диапазона не падает
++    assert client.get("/transactions?page=99").status_code == 200
++    assert client.get("/transactions?page=abc").status_code == 200
++
++
++def test_search_is_case_insensitive_for_cyrillic_and_escapes_wildcards(setup, client):
++    user, account, cats = setup
++    add_transaction(user.id, account.id, cats["Еда"].id, "10", "expense", comment="Продукты в магазине")
++    add_transaction(user.id, account.id, cats["Еда"].id, "10", "expense", comment="скидка 50% на кофе")
++    add_transaction(user.id, account.id, cats["Еда"].id, "10", "expense", comment="такси")
++
++    found = client.get("/transactions?q=ПРОДУКТЫ")
++    assert "Продукты в магазине".encode() in found.data
++    assert "такси".encode() not in found.data
++
++    # '%' ищется как обычный символ, а не как маска
++    percent = client.get("/transactions?q=50%25")
++    assert "скидка 50% на кофе".encode() in percent.data
++    assert "такси".encode() not in percent.data
++
++    assert "ничего не найдено".encode() in client.get("/transactions?q=нетакого").data
++
++
++def test_filters_by_kind_category_account_and_dates(setup, client):
++    user, account, cats = setup
++    second = Account(user_id=user.id, name="Наличные", type="cash", initial_balance=0)
++    db.session.add(second)
++    db.session.commit()
++
++    add_transaction(user.id, account.id, cats["Еда"].id, "10", "expense",
++                    date=datetime(2026, 11, 5, 9, 0), comment="ноябрь-еда")
++    add_transaction(user.id, account.id, cats["Транспорт"].id, "20", "expense",
++                    date=datetime(2026, 12, 5, 9, 0), comment="декабрь-транспорт")
++    add_transaction(user.id, second.id, cats["Зарплата"].id, "30", "income",
++                    date=datetime(2026, 12, 31, 23, 30), comment="декабрь-зарплата")
++
++    def ask(query):
++        data = client.get(f"/transactions?{query}").data.decode()
++        return {name for name in ("ноябрь-еда", "декабрь-транспорт", "декабрь-зарплата") if name in data}
++
++    assert ask("kind=income") == {"декабрь-зарплата"}
++    assert ask(f"category_id={cats['Еда'].id}") == {"ноябрь-еда"}
++    assert ask(f"account_id={second.id}") == {"декабрь-зарплата"}
++    assert ask("date_from=2026-12-01") == {"декабрь-транспорт", "декабрь-зарплата"}
++    assert ask("date_to=2026-11-30") == {"ноябрь-еда"}
++    # граница date_to включительно — операция в 23:30 попадает
++    assert ask("date_from=2026-12-31&date_to=2026-12-31") == {"декабрь-зарплата"}
++    # мусор в параметрах игнорируется
++    assert len(ask("category_id=abc&date_from=oops&kind=hack")) == 3
++
++
++def test_filters_are_kept_in_pagination_links(setup, client):
++    user, account, cats = setup
++    seed(user, account, cats, 25)
++    page = client.get("/transactions?q=покупка").data.decode()
++    assert "page=2" in page and "q=" in page
++
++
++def test_get_transactions_service_filters_other_users(setup):
++    user, account, cats = setup
++    add_transaction(user.id, account.id, cats["Еда"].id, "10", "expense")
++    assert get_transactions(user.id).total == 1
++    assert get_transactions(user.id + 1).total == 0
+-- 
+2.43.0
+
+
+From 4e55611d066ffd7372e4cf55ce3a2d7b6643489e Mon Sep 17 00:00:00 2001
+From: Claude <claude@anthropic.com>
+Date: Sun, 20 Dec 2026 21:38:05 +0000
+Subject: [PATCH 4/7] =?UTF-8?q?=D0=91=D1=8E=D0=B4=D0=B6=D0=B5=D1=82=D1=8B:?=
+ =?UTF-8?q?=20=D0=BF=D0=BE=D0=BB=D0=BD=D0=BE=D1=86=D0=B5=D0=BD=D0=BD=D1=8B?=
+ =?UTF-8?q?=D0=B9=20CRUD=20=D0=B8=20=D1=80=D0=B5=D0=B0=D0=BB=D1=8C=D0=BD?=
+ =?UTF-8?q?=D1=8B=D0=B5=20=D0=BF=D1=80=D0=BE=D0=B3=D1=80=D0=B5=D1=81=D1=81?=
+ =?UTF-8?q?-=D0=B1=D0=B0=D1=80=D1=8B=20=D0=B2=D0=BC=D0=B5=D1=81=D1=82?=
+ =?UTF-8?q?=D0=BE=20=D0=B7=D0=B0=D0=B3=D0=BB=D1=83=D1=88=D0=BA=D0=B8?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- страница бюджетов раньше была статичным макетом (50 000 ₽, «Продукты»...)
+- можно добавлять, редактировать и удалять месячные лимиты по категориям
+- прогресс считается по реальным расходам; цвет полосы: норма / ≥80% / превышение
+- итог по месяцу, переключение месяцев (с переходом через границу года)
+- траты по всем лимитам считаются одним запросом, без N+1
+- классы прогресс-бара переименованы, чтобы не конфликтовать с Bootstrap
+- возвращён исходный вид заголовков/ссылок после подключения Bootstrap Reboot
+---
+ app/budgets.py                 |  94 +++++++++++----
+ app/finance_models.py          |   2 +
+ app/routes.py                  | 142 +++++++++++++++++++++--
+ app/static/css/style.css       |  48 +++++++-
+ app/templates/budget_form.html |  36 ++++++
+ app/templates/budgets.html     |  93 +++++++++------
+ tests/test_budgets.py          | 201 +++++++++++++++++++++++++++++++++
+ 7 files changed, 550 insertions(+), 66 deletions(-)
+ create mode 100644 app/templates/budget_form.html
+ create mode 100644 tests/test_budgets.py
+
+diff --git a/app/budgets.py b/app/budgets.py
+index 70d0285..31d8473 100644
+--- a/app/budgets.py
++++ b/app/budgets.py
+@@ -1,5 +1,7 @@
+ 
+-from decimal import Decimal, InvalidOperation
++from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
++
++from sqlalchemy.orm import joinedload
+ 
+ from .extensions import db
+ from .finance_models import BudgetLimit, Transaction
+@@ -15,6 +17,10 @@ def validate_budget(user_id, category_id, amount, month, year):
+     if not amount.is_finite() or amount <= 0:
+         raise ValueError("Лимит должен быть положительным")
+ 
++    amount = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
++    if amount <= 0:
++        raise ValueError("Лимит должен быть положительным")
++
+     if not isinstance(month, int) or not 1 <= month <= 12:
+         raise ValueError("Месяц должен быть от 1 до 12")
+ 
+@@ -65,7 +71,9 @@ def add_budget(user_id, category_id, amount, month, year):
+ 
+ 
+ def get_budgets(user_id, month=None, year=None):
+-    query = BudgetLimit.query.filter_by(user_id=user_id)
++    query = BudgetLimit.query.options(
++        joinedload(BudgetLimit.category)
++    ).filter_by(user_id=user_id)
+ 
+     if month is not None:
+         query = query.filter_by(month=month)
+@@ -131,6 +139,47 @@ def delete_budget(user_id, budget_id):
+     db.session.commit()
+ 
+ 
++WARNING_PERCENT = 80
++
++
++def build_status(limit, spent):
++    """Сводка по лимиту: сколько потрачено, остаток, процент и уровень."""
++    limit = Decimal(str(limit))
++    spent = Decimal(str(spent))
++    percent = float(spent / limit * 100)
++
++    if spent > limit:
++        level = "danger"
++    elif percent >= WARNING_PERCENT:
++        level = "warning"
++    else:
++        level = "ok"
++
++    return {
++        "budget": limit,
++        "spent": spent,
++        "remaining": limit - spent,
++        "percent": round(percent, 2),
++        "bar_percent": min(round(percent, 2), 100),
++        "exceeded": spent > limit,
++        "level": level,
++    }
++
++
++def _spent_by_category(user_id, month, year):
++    rows = db.session.query(
++        Transaction.category_id,
++        db.func.sum(Transaction.amount)
++    ).filter(
++        Transaction.user_id == user_id,
++        Transaction.kind == "expense",
++        db.extract("month", Transaction.date) == month,
++        db.extract("year", Transaction.date) == year
++    ).group_by(Transaction.category_id).all()
++
++    return {category_id: Decimal(str(total or 0)) for category_id, total in rows}
++
++
+ def get_budget_status(user_id, budget_id):
+     budget = BudgetLimit.query.filter_by(
+         id=budget_id,
+@@ -140,24 +189,27 @@ def get_budget_status(user_id, budget_id):
+     if budget is None:
+         raise ValueError("Лимит не найден")
+ 
+-    spent = db.session.query(
+-        db.func.coalesce(db.func.sum(Transaction.amount), 0)
+-    ).filter(
+-        Transaction.user_id == user_id,
+-        Transaction.category_id == budget.category_id,
+-        Transaction.kind == "expense",
+-        db.extract("month", Transaction.date) == budget.month,
+-        db.extract("year", Transaction.date) == budget.year
+-    ).scalar()
++    spent = _spent_by_category(user_id, budget.month, budget.year).get(
++        budget.category_id, Decimal("0")
++    )
++    return build_status(budget.amount, spent)
+ 
+-    spent = Decimal(str(spent))
+-    remaining = budget.amount - spent
+-    percent = float(spent / budget.amount * 100)
+ 
+-    return {
+-        "budget": budget.amount,
+-        "spent": spent,
+-        "remaining": remaining,
+-        "percent": round(percent, 2),
+-        "exceeded": spent > budget.amount
+-    }
++def get_month_report(user_id, month, year):
++    """Все лимиты месяца со статусом и общий итог. Один запрос за расходами."""
++    budgets = get_budgets(user_id, month, year)
++    spent = _spent_by_category(user_id, month, year)
++
++    items = [
++        {
++            "budget": budget,
++            "status": build_status(budget.amount, spent.get(budget.category_id, Decimal("0"))),
++        }
++        for budget in sorted(budgets, key=lambda b: b.category.name.lower())
++    ]
++
++    total_limit = sum((item["status"]["budget"] for item in items), Decimal("0"))
++    total_spent = sum((item["status"]["spent"] for item in items), Decimal("0"))
++    total = build_status(total_limit, total_spent) if total_limit > 0 else None
++
++    return {"items": items, "total": total}
+diff --git a/app/finance_models.py b/app/finance_models.py
+index 191a3ac..4245c04 100644
+--- a/app/finance_models.py
++++ b/app/finance_models.py
+@@ -71,6 +71,8 @@ class BudgetLimit(db.Model):
+     month = db.Column(db.Integer, nullable=False)
+     year = db.Column(db.Integer, nullable=False)
+ 
++    category = db.relationship("Category")
++
+     __table_args__ = (
+         db.UniqueConstraint(
+             "user_id",
+diff --git a/app/routes.py b/app/routes.py
+index 46cb48f..e21c81d 100644
+--- a/app/routes.py
++++ b/app/routes.py
+@@ -20,11 +20,17 @@ from app.analytics import (
+     get_monthly_summary,
+ )
+ from app.auth import is_safe_redirect_url, send_reset_email, verify_reset_token
+-from app.budgets import get_budget_status, get_budgets
++from app.budgets import (
++    add_budget,
++    delete_budget,
++    get_month_report,
++    update_budget,
++)
+ from app.extensions import db
+ from app.finance_models import BudgetLimit, Transaction
+ from app.forms import (
+     AccountForm,
++    BudgetForm,
+     CategoryForm,
+     ChangePasswordForm,
+     LoginForm,
+@@ -32,6 +38,7 @@ from app.forms import (
+     RequestResetForm,
+     ResetPasswordForm,
+     TransactionForm,
++    MONTHS,
+ )
+ from app.models import Account, Category, User
+ from app.transaction import (
+@@ -447,19 +454,136 @@ def delete_transaction(transaction_id):
+     return redirect(url_for("main.transactions"))
+ 
+ 
+-# --- БЮДЖЕТЫ И АНАЛИТИКА (обновятся следующими коммитами) -----------------
++# --- БЮДЖЕТЫ --------------------------------------------------------------
++def _month_year_from_args():
++    """Месяц и год из ?month=&year=; при ошибке — текущие."""
++    today = date.today()
++    month = request.args.get("month", type=int)
++    year = request.args.get("year", type=int)
++    if month is None or not 1 <= month <= 12:
++        month = today.month
++    if year is None or not 2000 <= year <= 2100:
++        year = today.year
++    return month, year
++
++
++def _shift_month(month, year, delta):
++    index = year * 12 + (month - 1) + delta
++    return index % 12 + 1, index // 12
++
++
+ @main_bp.route("/budgets")
+ @login_required
+ def budgets():
+-    today = date.today()
+-    budgets_list = get_budgets(user_id=current_user.id, month=today.month, year=today.year)
+-    budgets_data = [
+-        {"budget": b, "status": get_budget_status(current_user.id, b.id)}
+-        for b in budgets_list
+-    ]
+-    return render_template("budgets.html", budgets=budgets_data)
++    month, year = _month_year_from_args()
++    prev_month, prev_year = _shift_month(month, year, -1)
++    next_month, next_year = _shift_month(month, year, 1)
++
++    return render_template(
++        "budgets.html",
++        report=get_month_report(current_user.id, month, year),
++        month=month,
++        year=year,
++        month_name=MONTHS[month - 1],
++        prev={"month": prev_month, "year": prev_year},
++        next={"month": next_month, "year": next_year},
++    )
++
++
++def _prepare_budget_form(form):
++    categories = (
++        Category.query.filter_by(user_id=current_user.id, kind=Category.KIND_EXPENSE)
++        .order_by(Category.name)
++        .all()
++    )
++    form.category_id.choices = [SelectChoice(c.id, c.name) for c in categories]
++    if not categories:
++        flash("Сначала добавьте хотя бы одну категорию расходов.", "warning")
++        return redirect(url_for("main.dashboard"))
++    return None
++
++
++@main_bp.route("/budgets/add", methods=["GET", "POST"])
++@login_required
++def add_budget_page():
++    form = BudgetForm()
++
++    missing = _prepare_budget_form(form)
++    if missing:
++        return missing
++
++    if request.method == "GET":
++        form.month.data, form.year.data = _month_year_from_args()
++
++    if form.validate_on_submit():
++        try:
++            add_budget(
++                current_user.id,
++                form.category_id.data,
++                form.amount.data,
++                form.month.data,
++                form.year.data,
++            )
++        except ValueError as error:
++            flash(str(error), "danger")
++        else:
++            flash("Лимит добавлен.", "success")
++            return redirect(
++                url_for("main.budgets", month=form.month.data, year=form.year.data)
++            )
++
++    return render_template("budget_form.html", form=form, title="Новый лимит")
++
++
++@main_bp.route("/budgets/<int:budget_id>/edit", methods=["GET", "POST"])
++@login_required
++def edit_budget_page(budget_id):
++    budget = BudgetLimit.query.filter_by(
++        id=budget_id, user_id=current_user.id
++    ).first_or_404()
++
++    form = BudgetForm(obj=budget)
++    form.submit.label.text = "Сохранить изменения"
++
++    missing = _prepare_budget_form(form)
++    if missing:
++        return missing
++
++    if form.validate_on_submit():
++        try:
++            update_budget(
++                current_user.id,
++                budget.id,
++                category_id=form.category_id.data,
++                amount=form.amount.data,
++                month=form.month.data,
++                year=form.year.data,
++            )
++        except ValueError as error:
++            flash(str(error), "danger")
++        else:
++            flash("Лимит обновлён.", "success")
++            return redirect(
++                url_for("main.budgets", month=form.month.data, year=form.year.data)
++            )
++
++    return render_template("budget_form.html", form=form, title="Редактирование лимита")
++
++
++@main_bp.route("/budgets/<int:budget_id>/delete", methods=["POST"])
++@login_required
++def delete_budget_page(budget_id):
++    budget = BudgetLimit.query.filter_by(
++        id=budget_id, user_id=current_user.id
++    ).first_or_404()
++    month, year = budget.month, budget.year
++
++    delete_budget(current_user.id, budget.id)
++    flash("Лимит удалён.", "success")
++    return redirect(url_for("main.budgets", month=month, year=year))
+ 
+ 
++# --- АНАЛИТИКА (обновится следующим коммитом) -------------------------------
+ @main_bp.route("/analytics")
+ @login_required
+ def analytics():
+diff --git a/app/static/css/style.css b/app/static/css/style.css
+index deeca2e..856296b 100644
+--- a/app/static/css/style.css
++++ b/app/static/css/style.css
+@@ -32,6 +32,25 @@ body {
+     min-height: 100vh;
+ }
+ 
++/* Bootstrap Reboot меняет отступы, размеры заголовков, интервалы и ссылки.
++   Возвращаем исходный вид приложения (нужно после подключения Bootstrap). */
++body { line-height: normal; }
++
++h1, h2, h3, h4, h5, h6, p, ul, ol, dl {
++    margin: 0;
++    line-height: normal;
++}
++
++h1, h2, h3, h4, h5, h6 {
++    font-size: revert;
++    font-weight: revert;
++}
++
++a {
++    color: revert;
++    text-decoration: revert;
++}
++
+ .app-container {
+     display: flex;
+     min-height: 100vh;
+@@ -507,7 +526,7 @@ body {
+     color: var(--text-muted);
+ }
+ 
+-.progress-bar {
++.budget-progress {
+     width: 100%;
+     height: 9px;
+     background: #292929;
+@@ -515,7 +534,7 @@ body {
+     overflow: hidden;
+ }
+ 
+-.progress-fill {
++.budget-progress-fill {
+     height: 100%;
+     background: var(--accent);
+     border-radius: 20px;
+@@ -1271,3 +1290,28 @@ a.settings-btn {
+     --bs-pagination-disabled-bg: var(--bg-card);
+     --bs-pagination-disabled-border-color: var(--border);
+ }
++
++.budget-progress-fill.is-warning { background: #fbbf24; }
++.budget-progress-fill.is-danger  { background: var(--danger); }
++
++.budget-nav {
++    display: flex;
++    align-items: center;
++    justify-content: space-between;
++    gap: 15px;
++    flex-wrap: wrap;
++}
++
++.budget-nav h2 {
++    font-size: 20px;
++}
++
++.budget-item-actions {
++    display: flex;
++    gap: 8px;
++    margin-top: 12px;
++}
++
++.budget-remaining strong.is-danger { color: var(--danger); }
++
++.budget-item-header span.negative { color: var(--danger); font-weight: 600; }
+diff --git a/app/templates/budget_form.html b/app/templates/budget_form.html
+new file mode 100644
+index 0000000..38db853
+--- /dev/null
++++ b/app/templates/budget_form.html
+@@ -0,0 +1,36 @@
++{% extends "base.html" %}
++{% from "_macros.html" import form_field %}
++
++{% block title %}{{ title }} — FinanceTracker{% endblock %}
++{% block page_title %}{{ title }}{% endblock %}
++
++{% block content %}
++
++<div class="transaction-form-page">
++
++    <div class="transaction-form-header">
++        <h2>{{ title }}</h2>
++        <p>Лимит расходов по категории на выбранный месяц</p>
++    </div>
++
++    <div class="transaction-form-card">
++        <form method="POST">
++            {{ form.hidden_tag() }}
++
++            <div class="transaction-form-grid">
++                {{ form_field(form.category_id, full=true) }}
++                {{ form_field(form.amount, full=true, placeholder="0.00", step="0.01", min="0.01", inputmode="decimal") }}
++                {{ form_field(form.month) }}
++                {{ form_field(form.year, min="2000", max="2100") }}
++            </div>
++
++            <div class="transaction-form-actions">
++                {{ form.submit(class="add-transaction-btn") }}
++                <a href="{{ url_for('main.budgets') }}" class="transaction-cancel-btn">Отмена</a>
++            </div>
++        </form>
++    </div>
++
++</div>
++
++{% endblock %}
+diff --git a/app/templates/budgets.html b/app/templates/budgets.html
+index c7164f9..dd000c3 100644
+--- a/app/templates/budgets.html
++++ b/app/templates/budgets.html
+@@ -1,4 +1,3 @@
+-
+ {% extends "base.html" %}
+ 
+ {% block title %}Бюджеты — FinanceTracker{% endblock %}
+@@ -8,62 +7,88 @@
+ 
+ <div class="budgets-page">
+ 
++    <div class="budget-nav">
++        <div class="d-flex align-items-center gap-3">
++            <a class="btn btn-outline-secondary btn-sm"
++               href="{{ url_for('main.budgets', month=prev.month, year=prev.year) }}"
++               aria-label="Предыдущий месяц">&laquo;</a>
++            <h2>{{ month_name }} {{ year }}</h2>
++            <a class="btn btn-outline-secondary btn-sm"
++               href="{{ url_for('main.budgets', month=next.month, year=next.year) }}"
++               aria-label="Следующий месяц">&raquo;</a>
++        </div>
++
++        <a href="{{ url_for('main.add_budget_page', month=month, year=year) }}" class="add-transaction-btn">
++            + Добавить лимит
++        </a>
++    </div>
++
++    {% if report.total %}
+     <div class="budget-overview">
+         <div>
+             <span class="budget-label">Общий бюджет на месяц</span>
+-            <h2>50 000 ₽</h2>
+-            <p>Использовано 32 500 ₽ из 50 000 ₽</p>
++            <h2>{{ report.total.budget|money }} ₽</h2>
++            <p>Использовано {{ report.total.spent|money }} ₽ из {{ report.total.budget|money }} ₽ ({{ report.total.percent|round(0)|int }}%)</p>
+         </div>
+ 
+         <div class="budget-remaining">
+-            <span>Остаток</span>
+-            <strong>17 500 ₽</strong>
++            <span>{{ 'Превышение' if report.total.exceeded else 'Остаток' }}</span>
++            <strong class="{{ 'is-danger' if report.total.exceeded }}">
++                {{ report.total.remaining|abs|money }} ₽
++            </strong>
+         </div>
+     </div>
++    {% endif %}
+ 
+     <div class="budget-section">
+         <h2>Бюджеты по категориям</h2>
+ 
+-        <div class="budget-item">
+-            <div class="budget-item-header">
+-                <span>Продукты</span>
+-                <span>12 000 ₽ / 15 000 ₽</span>
+-            </div>
+-            <div class="progress-bar">
+-                <div class="progress-fill" style="width: 80%"></div>
+-            </div>
+-        </div>
++        {% for item in report['items'] %}
++        {% set status = item.status %}
+ 
+         <div class="budget-item">
+             <div class="budget-item-header">
+-                <span>Транспорт</span>
+-                <span>3 000 ₽ / 5 000 ₽</span>
+-            </div>
+-            <div class="progress-bar">
+-                <div class="progress-fill" style="width: 60%"></div>
++                <span>{{ item.budget.category.name }}</span>
++                <span>
++                    <span class="{{ 'negative' if status.exceeded }}">{{ status.spent|money }} ₽</span>
++                    / {{ status.budget|money }} ₽
++                </span>
+             </div>
+-        </div>
+ 
+-        <div class="budget-item">
+-            <div class="budget-item-header">
+-                <span>Развлечения</span>
+-                <span>8 500 ₽ / 10 000 ₽</span>
++            <div class="budget-progress" role="progressbar"
++                 aria-valuenow="{{ status.bar_percent|round(0)|int }}" aria-valuemin="0" aria-valuemax="100">
++                <div class="budget-progress-fill {{ 'is-' ~ status.level if status.level != 'ok' }}"
++                     style="width: {{ status.bar_percent }}%"></div>
+             </div>
+-            <div class="progress-bar">
+-                <div class="progress-fill" style="width: 85%"></div>
+-            </div>
+-        </div>
+ 
+-        <div class="budget-item">
+-            <div class="budget-item-header">
+-                <span>Покупки</span>
+-                <span>9 000 ₽ / 20 000 ₽</span>
++            <div class="budget-item-header mt-2">
++                <span class="text-secondary small">
++                    {% if status.exceeded %}
++                        Превышение на {{ status.remaining|abs|money }} ₽
++                    {% else %}
++                        Осталось {{ status.remaining|money }} ₽ ({{ status.percent|round(0)|int }}%)
++                    {% endif %}
++                </span>
+             </div>
+-            <div class="progress-bar">
+-                <div class="progress-fill" style="width: 45%"></div>
++
++            <div class="budget-item-actions">
++                <a href="{{ url_for('main.edit_budget_page', budget_id=item.budget.id) }}"
++                   class="btn btn-sm btn-outline-secondary">Изменить</a>
++
++                <form method="POST"
++                      action="{{ url_for('main.delete_budget_page', budget_id=item.budget.id) }}"
++                      onsubmit="return confirm('Удалить лимит?');">
++                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
++                    <button type="submit" class="btn btn-sm btn-outline-danger">Удалить</button>
++                </form>
+             </div>
+         </div>
+ 
++        {% else %}
++
++        <p class="empty-state">На этот месяц лимитов пока нет. Задайте первый, чтобы следить за расходами.</p>
++
++        {% endfor %}
+     </div>
+ 
+ </div>
+diff --git a/tests/test_budgets.py b/tests/test_budgets.py
+new file mode 100644
+index 0000000..56db8b3
+--- /dev/null
++++ b/tests/test_budgets.py
+@@ -0,0 +1,201 @@
++from datetime import datetime
++from decimal import Decimal
++
++import pytest
++
++from app.budgets import add_budget, build_status, get_budget_status, get_month_report
++from app.extensions import db
++from app.finance_models import BudgetLimit
++from app.models import Account, Category, User
++from app.transaction import add_transaction
++
++
++@pytest.fixture
++def setup(auth, client):
++    auth()
++    user = User.query.first()
++    account = Account(user_id=user.id, name="Карта", type="card", initial_balance=0)
++    db.session.add(account)
++    db.session.commit()
++    cats = {c.name: c for c in Category.query.filter_by(user_id=user.id)}
++    return user, account, cats
++
++
++def spend(user, account, category, amount, when=datetime(2026, 12, 10, 12, 0)):
++    add_transaction(user.id, account.id, category.id, amount, "expense", date=when)
++
++
++# --- расчёты --------------------------------------------------------------
++
++def test_build_status_levels():
++    assert build_status(1000, 100)["level"] == "ok"
++    assert build_status(1000, 800)["level"] == "warning"   # ровно 80%
++    assert build_status(1000, 1000)["level"] == "warning"  # 100% — ещё не превышение
++    over = build_status(1000, 1500)
++    assert over["level"] == "danger" and over["exceeded"]
++    assert over["percent"] == 150.0 and over["bar_percent"] == 100  # полоса не вылезает за рамку
++    assert over["remaining"] == Decimal("-500")
++
++
++def test_status_counts_only_expenses_of_that_category_and_month(setup):
++    user, account, cats = setup
++    budget = add_budget(user.id, cats["Еда"].id, 1000, 12, 2026)
++
++    spend(user, account, cats["Еда"], "300")
++    spend(user, account, cats["Еда"], "200.50")
++    spend(user, account, cats["Еда"], "999", when=datetime(2026, 11, 30, 23, 59))   # другой месяц
++    spend(user, account, cats["Транспорт"], "400")                                  # другая категория
++    add_transaction(user.id, account.id, cats["Зарплата"].id, "5000", "income",
++                    date=datetime(2026, 12, 5))                                      # доход
++
++    status = get_budget_status(user.id, budget.id)
++    assert status["spent"] == Decimal("500.50")
++    assert status["remaining"] == Decimal("499.50")
++    assert round(status["percent"], 2) == 50.05
++
++
++def test_month_report_totals(setup):
++    user, account, cats = setup
++    add_budget(user.id, cats["Еда"].id, 1000, 12, 2026)
++    add_budget(user.id, cats["Транспорт"].id, 500, 12, 2026)
++    spend(user, account, cats["Еда"], "250")
++    spend(user, account, cats["Транспорт"], "750")
++
++    report = get_month_report(user.id, 12, 2026)
++    assert [i["budget"].category.name for i in report["items"]] == ["Еда", "Транспорт"]
++    assert report["total"]["budget"] == Decimal("1500")
++    assert report["total"]["spent"] == Decimal("1000")
++    assert get_month_report(user.id, 1, 2026)["total"] is None  # нет лимитов — нет итога
++
++
++# --- страницы -------------------------------------------------------------
++
++def test_budgets_page_has_no_demo_data(setup, client):
++    page = client.get("/budgets?month=12&year=2026")
++    assert page.status_code == 200
++    assert "50 000".encode() not in page.data
++    assert "Развлечения".encode() not in page.data
++    assert "лимитов пока нет".encode() in page.data
++
++
++def test_create_budget_and_see_progress(setup, client):
++    user, account, cats = setup
++    spend(user, account, cats["Еда"], "800")
++
++    response = client.post(
++        "/budgets/add",
++        data={"category_id": cats["Еда"].id, "amount": "1000", "month": 12, "year": 2026},
++        follow_redirects=True,
++    )
++    assert "Лимит добавлен".encode() in response.data
++    assert "800.00 ₽".encode() in response.data
++    assert b"width: 80.0%" in response.data
++    assert b"is-warning" in response.data
++
++
++def test_exceeded_budget_is_marked(setup, client):
++    user, account, cats = setup
++    add_budget(user.id, cats["Еда"].id, 100, 12, 2026)
++    spend(user, account, cats["Еда"], "250")
++
++    page = client.get("/budgets?month=12&year=2026")
++    assert b"is-danger" in page.data
++    assert "Превышение".encode() in page.data
++    assert b"width: 100%" in page.data
++
++
++def test_duplicate_budget_rejected(setup, client):
++    user, account, cats = setup
++    data = {"category_id": cats["Еда"].id, "amount": "1000", "month": 12, "year": 2026}
++    client.post("/budgets/add", data=data)
++    response = client.post("/budgets/add", data=data)
++    assert "уже существует".encode() in response.data
++    assert BudgetLimit.query.count() == 1
++
++
++@pytest.mark.parametrize(
++    "overrides,message",
++    [
++        ({"amount": "0"}, "Лимит должен быть от 0.01"),
++        ({"amount": "abc"}, "Неверное десятичное число"),
++        ({"amount": ""}, "Укажите лимит"),
++        ({"month": "13"}, "Неверный вариант"),
++        ({"year": "1999"}, "Год от 2000 до 2100"),
++        ({"year": "abc"}, "Неверное целое число"),
++    ],
++)
++def test_budget_form_validation(setup, client, overrides, message):
++    user, account, cats = setup
++    data = {"category_id": cats["Еда"].id, "amount": "1000", "month": 12, "year": 2026}
++    data.update(overrides)
++    response = client.post("/budgets/add", data=data)
++    assert response.status_code == 200
++    assert message.encode() in response.data
++    assert BudgetLimit.query.count() == 0
++
++
++def test_income_category_cannot_have_budget(setup, client):
++    user, account, cats = setup
++    response = client.post(
++        "/budgets/add",
++        data={"category_id": cats["Зарплата"].id, "amount": "1000", "month": 12, "year": 2026},
++    )
++    assert response.status_code == 200  # категории доходов нет в списке выбора
++    assert BudgetLimit.query.count() == 0
++
++
++def test_edit_budget(setup, client):
++    user, account, cats = setup
++    budget = add_budget(user.id, cats["Еда"].id, 1000, 12, 2026)
++
++    page = client.get(f"/budgets/{budget.id}/edit")
++    assert b'value="1000.00"' in page.data
++
++    response = client.post(
++        f"/budgets/{budget.id}/edit",
++        data={"category_id": cats["Еда"].id, "amount": "2500.50", "month": 12, "year": 2026},
++        follow_redirects=True,
++    )
++    assert "Лимит обновлён".encode() in response.data
++    db.session.refresh(budget)
++    assert budget.amount == Decimal("2500.50")
++
++
++def test_delete_budget(setup, client):
++    user, account, cats = setup
++    budget = add_budget(user.id, cats["Еда"].id, 1000, 12, 2026)
++    response = client.post(f"/budgets/{budget.id}/delete", follow_redirects=True)
++    assert "Лимит удалён".encode() in response.data
++    assert BudgetLimit.query.count() == 0
++
++
++def test_budgets_are_private(setup, client, auth):
++    user, account, cats = setup
++    budget = add_budget(user.id, cats["Еда"].id, 1000, 12, 2026)
++
++    client.post("/logout")
++    auth("other@example.com")
++
++    assert client.get(f"/budgets/{budget.id}/edit").status_code == 404
++    assert client.post(f"/budgets/{budget.id}/delete").status_code == 404
++    assert BudgetLimit.query.count() == 1
++    assert "Еда".encode() not in client.get("/budgets?month=12&year=2026").data.split(b"budget-section")[1]
++
++
++def test_month_navigation_wraps_around_year(setup, client):
++    jan = client.get("/budgets?month=1&year=2027").data.decode()
++    assert "month=12&amp;year=2026" in jan  # «назад» из января — декабрь прошлого года
++    dec = client.get("/budgets?month=12&year=2026").data.decode()
++    assert "month=1&amp;year=2027" in dec
++
++    # мусор в параметрах не ломает страницу
++    assert client.get("/budgets?month=99&year=abc").status_code == 200
++
++
++# --- валидация сервисного слоя (как раньше) --------------------------------
++
++@pytest.mark.parametrize("month", [0, 13, -1])
++def test_service_rejects_bad_month(setup, month):
++    user, account, cats = setup
++    with pytest.raises(ValueError):
++        add_budget(user.id, cats["Еда"].id, 100, month, 2026)
+-- 
+2.43.0
+
+
+From 62343f2f37c1cd81e3f9d7bf08d0831e22b17b3b Mon Sep 17 00:00:00 2001
+From: Claude <claude@anthropic.com>
+Date: Mon, 21 Dec 2026 01:06:19 +0000
+Subject: [PATCH 5/7] =?UTF-8?q?=D0=90=D0=BD=D0=B0=D0=BB=D0=B8=D1=82=D0=B8?=
+ =?UTF-8?q?=D0=BA=D0=B0:=20=D0=B2=D1=8B=D0=B1=D0=BE=D1=80=20=D0=BC=D0=B5?=
+ =?UTF-8?q?=D1=81=D1=8F=D1=86=D0=B0=20=D0=B8=20=D0=B3=D0=BE=D0=B4=D0=B0,?=
+ =?UTF-8?q?=20=D0=B7=D0=B0=D0=BA=D1=80=D0=B5=D0=BF=D0=BB=D1=91=D0=BD=D0=BD?=
+ =?UTF-8?q?=D0=B0=D1=8F=20=D0=B2=D0=B5=D1=80=D1=81=D0=B8=D1=8F=20Chart.js?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- графики и сводка строятся за выбранный период, а не только за текущий месяц
+- Chart.js подключён с фиксированной версией (раньше брался «последний»)
+- пустой месяц показывает сообщение вместо пустого графика
+- суммы форматируются через общий фильтр money
+---
+ app/routes.py                |  21 +++++--
+ app/templates/analytics.html | 105 +++++++++++++++++++++++------------
+ tests/test_analytics.py      |  70 +++++++++++++++++++++++
+ 3 files changed, 155 insertions(+), 41 deletions(-)
+ create mode 100644 tests/test_analytics.py
+
+diff --git a/app/routes.py b/app/routes.py
+index e21c81d..f499a1d 100644
+--- a/app/routes.py
++++ b/app/routes.py
+@@ -583,14 +583,25 @@ def delete_budget_page(budget_id):
+     return redirect(url_for("main.budgets", month=month, year=year))
+ 
+ 
+-# --- АНАЛИТИКА (обновится следующим коммитом) -------------------------------
++# --- АНАЛИТИКА -------------------------------------------------------------
+ @main_bp.route("/analytics")
+ @login_required
+ def analytics():
+-    today = date.today()
++    month, year = _month_year_from_args()
++    prev_month, prev_year = _shift_month(month, year, -1)
++    next_month, next_year = _shift_month(month, year, 1)
++    this_year = date.today().year
++
+     return render_template(
+         "analytics.html",
+-        monthly_summary=get_monthly_summary(current_user.id, today.year),
+-        category_expenses=get_category_expenses(current_user.id, today.year, today.month),
+-        dashboard_summary=get_dashboard_summary(current_user.id, today.year, today.month),
++        month=month,
++        year=year,
++        month_name=MONTHS[month - 1],
++        months=list(enumerate(MONTHS, start=1)),
++        years=range(this_year - 5, this_year + 2),
++        prev={"month": prev_month, "year": prev_year},
++        next={"month": next_month, "year": next_year},
++        monthly_summary=get_monthly_summary(current_user.id, year),
++        category_expenses=get_category_expenses(current_user.id, year, month),
++        dashboard_summary=get_dashboard_summary(current_user.id, year, month),
+     )
+diff --git a/app/templates/analytics.html b/app/templates/analytics.html
+index 5e81f48..0ae32a1 100644
+--- a/app/templates/analytics.html
++++ b/app/templates/analytics.html
+@@ -1,4 +1,3 @@
+-
+ {% extends "base.html" %}
+ 
+ {% block title %}Аналитика — FinanceTracker{% endblock %}
+@@ -8,41 +7,72 @@
+ 
+ <div class="analytics-page">
+ 
++    <form method="GET" action="{{ url_for('main.analytics') }}" class="transaction-filters">
++        <a class="btn btn-outline-secondary d-flex align-items-center"
++           href="{{ url_for('main.analytics', month=prev.month, year=prev.year) }}"
++           aria-label="Предыдущий месяц">&laquo;</a>
++
++        <select name="month" aria-label="Месяц" onchange="this.form.submit()">
++            {% for number, name in months %}
++                <option value="{{ number }}" {{ 'selected' if number == month }}>{{ name }}</option>
++            {% endfor %}
++        </select>
++
++        <select name="year" aria-label="Год" onchange="this.form.submit()">
++            {% for y in years %}
++                <option value="{{ y }}" {{ 'selected' if y == year }}>{{ y }}</option>
++            {% endfor %}
++        </select>
++
++        <a class="btn btn-outline-secondary d-flex align-items-center"
++           href="{{ url_for('main.analytics', month=next.month, year=next.year) }}"
++           aria-label="Следующий месяц">&raquo;</a>
++
++        <noscript><button type="submit" class="add-transaction-btn">Показать</button></noscript>
++    </form>
++
+     <div class="analytics-summary">
+ 
+         <div class="analytics-card">
+-            <span>Общий доход</span>
+-            <h2 class="positive">{{ "%.2f"|format(dashboard_summary.income) }} ₽</h2>
+-            <p>За текущий месяц</p>
++            <span>Доходы</span>
++            <h2 class="positive">{{ dashboard_summary.income|money }} ₽</h2>
++            <p>{{ month_name }} {{ year }}</p>
+         </div>
+ 
+         <div class="analytics-card">
+-            <span>Общие расходы</span>
+-            <h2 class="negative">{{ "%.2f"|format(dashboard_summary.expenses) }} ₽</h2>
+-            <p>За текущий месяц</p>
++            <span>Расходы</span>
++            <h2 class="negative">{{ dashboard_summary.expenses|money }} ₽</h2>
++            <p>{{ month_name }} {{ year }}</p>
+         </div>
+ 
+         <div class="analytics-card">
+             <span>Разница</span>
+-            <h2>{{ "%.2f"|format(dashboard_summary.balance) }} ₽</h2>
+-            <p>Доходы минус расходы</p>
++            <h2 class="{{ 'positive' if dashboard_summary.balance >= 0 else 'negative' }}">{{ dashboard_summary.balance|money }} ₽</h2>
++            <p>Доходы минус расходы, операций: {{ dashboard_summary.transactions_count }}</p>
+         </div>
+ 
+     </div>
+ 
+     <div class="analytics-section">
+-        <h2>Динамика финансов</h2>
+-        <canvas id="monthlyChart"></canvas>
++        <h2>Динамика по месяцам, {{ year }}</h2>
++        <canvas id="monthlyChart" height="320"></canvas>
+     </div>
+ 
+     <div class="analytics-section">
+-        <h2>Расходы по категориям</h2>
+-        <canvas id="categoryChart"></canvas>
++        <h2>Расходы по категориям, {{ month_name }} {{ year }}</h2>
++        {% if category_expenses['values'] %}
++            <canvas id="categoryChart" height="320"></canvas>
++        {% else %}
++            <p class="empty-state">За этот месяц расходов нет.</p>
++        {% endif %}
+     </div>
+ 
+ </div>
+ 
+-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
++{% endblock %}
++
++{% block scripts %}
++<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+ 
+ <script>
+     const monthlyLabels = {{ monthly_summary.labels | tojson }};
+@@ -52,6 +82,9 @@
+     const categoryLabels = {{ category_expenses.labels | tojson }};
+     const categoryValues = {{ category_expenses['values'] | tojson }};
+ 
++    Chart.defaults.color = '#929292';
++    Chart.defaults.borderColor = '#242424';
++
+     new Chart(document.getElementById('monthlyChart'), {
+         type: 'line',
+         data: {
+@@ -79,27 +112,27 @@
+         }
+     });
+ 
+-    new Chart(document.getElementById('categoryChart'), {
+-        type: 'doughnut',
+-        data: {
+-            labels: categoryLabels,
+-            datasets: [{
+-                data: categoryValues,
+-                backgroundColor: [
+-                    '#8b5cf6',
+-                    '#36c995',
+-                    '#ff5c70',
+-                    '#fbbf24',
+-                    '#38bdf8',
+-                    '#f472b6'
+-                ]
+-            }]
+-        },
+-        options: {
+-            responsive: true,
+-            maintainAspectRatio: false
+-        }
+-    });
++    const categoryCanvas = document.getElementById('categoryChart');
++
++    if (categoryCanvas) {
++        new Chart(categoryCanvas, {
++            type: 'doughnut',
++            data: {
++                labels: categoryLabels,
++                datasets: [{
++                    data: categoryValues,
++                    backgroundColor: [
++                        '#8b5cf6', '#36c995', '#ff5c70', '#fbbf24', '#38bdf8', '#f472b6',
++                        '#fb923c', '#a3e635', '#2dd4bf', '#c084fc'
++                    ],
++                    borderColor: '#141414'
++                }]
++            },
++            options: {
++                responsive: true,
++                maintainAspectRatio: false
++            }
++        });
++    }
+ </script>
+-
+ {% endblock %}
+diff --git a/tests/test_analytics.py b/tests/test_analytics.py
+new file mode 100644
+index 0000000..7d72f8d
+--- /dev/null
++++ b/tests/test_analytics.py
+@@ -0,0 +1,70 @@
++import json
++import re
++from datetime import datetime
++from decimal import Decimal
++
++import pytest
++
++from app.analytics import get_category_expenses, get_dashboard_summary, get_monthly_summary
++from app.extensions import db
++from app.models import Account, Category, User
++from app.transaction import add_transaction
++
++
++@pytest.fixture
++def setup(auth, client):
++    auth()
++    user = User.query.first()
++    account = Account(user_id=user.id, name="Карта", type="card", initial_balance=0)
++    db.session.add(account)
++    db.session.commit()
++    cats = {c.name: c for c in Category.query.filter_by(user_id=user.id)}
++    add_transaction(user.id, account.id, cats["Еда"].id, "100", "expense", date=datetime(2026, 12, 3))
++    add_transaction(user.id, account.id, cats["Еда"].id, "50.5", "expense", date=datetime(2026, 12, 4))
++    add_transaction(user.id, account.id, cats["Транспорт"].id, "20", "expense", date=datetime(2026, 11, 4))
++    add_transaction(user.id, account.id, cats["Зарплата"].id, "1000", "income", date=datetime(2026, 12, 1))
++    return user, account, cats
++
++
++def js_value(html, name):
++    return json.loads(re.search(rf"const {name} = (.*?);\n", html).group(1))
++
++
++def test_services(setup):
++    user, _, _ = setup
++    monthly = get_monthly_summary(user.id, 2026)
++    assert monthly["expenses"][11] == 150.5 and monthly["expenses"][10] == 20.0
++    assert monthly["income"][11] == 1000.0
++
++    cat = get_category_expenses(user.id, 2026, 12)
++    assert cat == {"labels": ["Еда"], "values": [150.5]}
++
++    summary = get_dashboard_summary(user.id, 2026, 12)
++    assert summary["balance"] == 849.5 and summary["transactions_count"] == 3
++
++
++def test_page_uses_selected_period(setup, client):
++    html = client.get("/analytics?month=12&year=2026").data.decode()
++    assert js_value(html, "categoryLabels") == ["Еда"]
++    assert js_value(html, "monthlyExpenses")[11] == 150.5
++    assert "1 000.00 ₽" in html and "Декабрь 2026" in html
++
++    nov = client.get("/analytics?month=11&year=2026").data.decode()
++    assert js_value(nov, "categoryLabels") == ["Транспорт"]
++
++
++def test_empty_month_and_bad_params(setup, client):
++    page = client.get("/analytics?month=1&year=2026")
++    assert "расходов нет".encode() in page.data
++    assert client.get("/analytics?month=99&year=abc").status_code == 200
++
++
++def test_chartjs_is_pinned(setup, client):
++    assert b"chart.js@4." in client.get("/analytics").data
++
++
++def test_analytics_is_private(setup, client, auth):
++    client.post("/logout")
++    auth("other@example.com")
++    html = client.get("/analytics?month=12&year=2026").data.decode()
++    assert js_value(html, "categoryLabels") == []
+-- 
+2.43.0
+
+
+From d0ea61df7974ee0e897ecc9e7b45ecd318112bb7 Mon Sep 17 00:00:00 2001
+From: Claude <claude@anthropic.com>
+Date: Mon, 21 Dec 2026 01:07:15 +0000
+Subject: [PATCH 6/7] =?UTF-8?q?=D0=98=D0=BC=D0=BF=D0=BE=D1=80=D1=82=20?=
+ =?UTF-8?q?=D0=B1=D0=B0=D0=BD=D0=BA=D0=BE=D0=B2=D1=81=D0=BA=D0=B8=D1=85=20?=
+ =?UTF-8?q?=D0=B2=D1=8B=D0=BF=D0=B8=D1=81=D0=BE=D0=BA=20=D0=B8=D0=B7=20CSV?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- загрузка .csv (UTF-8 или Windows-1251, разделитель , или ;)
+- отрицательная сумма — расход, положительная — доход; нет категории — создаётся
+- ошибки по строкам показываются, корректные строки импортируются
+- ограничения: 1 МБ, 1000 строк; пример файла в examples/
+---
+ app/importer.py                 | 141 ++++++++++++++++++++++++++++++++
+ app/routes.py                   |  43 ++++++++++
+ app/templates/import_form.html  |  33 ++++++++
+ app/templates/transactions.html |   1 +
+ examples/bank_statement.csv     |   4 +
+ tests/test_import.py            |  97 ++++++++++++++++++++++
+ 6 files changed, 319 insertions(+)
+ create mode 100644 app/importer.py
+ create mode 100644 app/templates/import_form.html
+ create mode 100644 examples/bank_statement.csv
+ create mode 100644 tests/test_import.py
+
+diff --git a/app/importer.py b/app/importer.py
+new file mode 100644
+index 0000000..d2ead8e
+--- /dev/null
++++ b/app/importer.py
+@@ -0,0 +1,141 @@
++"""Импорт операций из CSV (выписка банка).
++
++Колонки (регистр не важен, порядок любой):
++  date / дата           — 2026-12-20, 20.12.2026 или с временем (14:30)
++  amount / сумма        — отрицательная = расход, положительная = доход
++  category / категория  — если такой категории нет, она создаётся
++  comment / комментарий / описание — необязательно
++"""
++
++import csv
++import io
++from datetime import datetime
++from decimal import Decimal, InvalidOperation
++
++from .extensions import db
++from .finance_models import Transaction
++from .models import Category
++
++MAX_ROWS = 1000
++DATE_FORMATS = (
++    "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
++    "%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "%d.%m.%Y",
++)
++ALIASES = {
++    "date": "date", "дата": "date",
++    "amount": "amount", "сумма": "amount",
++    "category": "category", "категория": "category",
++    "comment": "comment", "комментарий": "comment", "описание": "comment",
++}
++
++
++class ImportError_(ValueError):
++    """Файл целиком непригоден (не тот формат, нет колонок, слишком большой)."""
++
++
++def _decode(raw):
++    for encoding in ("utf-8-sig", "cp1251"):
++        try:
++            return raw.decode(encoding)
++        except UnicodeDecodeError:
++            continue
++    raise ImportError_("Не удалось определить кодировку файла (нужна UTF-8 или Windows-1251).")
++
++
++def _parse_date(value):
++    value = (value or "").strip()
++    for fmt in DATE_FORMATS:
++        try:
++            return datetime.strptime(value, fmt)
++        except ValueError:
++            continue
++    raise ValueError(f"неверная дата «{value}»")
++
++
++def _parse_amount(value):
++    cleaned = (value or "").strip().replace("\u00a0", "").replace(" ", "").replace(",", ".")
++    try:
++        amount = Decimal(cleaned)
++    except InvalidOperation:
++        raise ValueError(f"неверная сумма «{value}»")
++    if not amount.is_finite() or amount == 0:
++        raise ValueError("сумма должна быть ненулевой")
++    if abs(amount) >= Decimal("10000000000"):
++        raise ValueError("слишком большая сумма")
++    return amount.quantize(Decimal("0.01"))
++
++
++def parse_csv(raw):
++    text = _decode(raw)
++    if not text.strip():
++        raise ImportError_("Файл пустой.")
++    try:
++        dialect = csv.Sniffer().sniff(text[:2048], delimiters=",;\t")
++    except csv.Error:
++        dialect = csv.excel
++
++    reader = csv.reader(io.StringIO(text), dialect)
++    header = next(reader, [])
++    columns = {}
++    for index, name in enumerate(header):
++        key = ALIASES.get(name.strip().lower())
++        if key and key not in columns:
++            columns[key] = index
++
++    missing = [c for c in ("date", "amount", "category") if c not in columns]
++    if missing:
++        raise ImportError_(
++            "В первой строке должны быть заголовки: date, amount, category "
++            f"(и необязательно comment). Не найдено: {', '.join(missing)}."
++        )
++
++    rows = []
++    for line_no, row in enumerate(reader, start=2):
++        if not any(cell.strip() for cell in row):
++            continue
++        if len(rows) >= MAX_ROWS:
++            raise ImportError_(f"Слишком много строк (максимум {MAX_ROWS}).")
++        rows.append((line_no, row))
++    return columns, rows
++
++
++def import_transactions_csv(user_id, account_id, raw):
++    """Возвращает (количество импортированных, список ошибок по строкам)."""
++    columns, rows = parse_csv(raw)
++
++    categories = {
++        (c.name.lower(), c.kind): c for c in Category.query.filter_by(user_id=user_id)
++    }
++    imported, errors = 0, []
++
++    for line_no, row in rows:
++        def cell(key):
++            index = columns.get(key)
++            return row[index].strip() if index is not None and index < len(row) else ""
++
++        try:
++            date = _parse_date(cell("date"))
++            amount = _parse_amount(cell("amount"))
++            name = cell("category")
++            if not name or len(name) > 80:
++                raise ValueError("категория пустая или длиннее 80 символов")
++        except ValueError as error:
++            errors.append(f"Строка {line_no}: {error}")
++            continue
++
++        kind = "income" if amount > 0 else "expense"
++        category = categories.get((name.lower(), kind))
++        if category is None:
++            category = Category(user_id=user_id, name=name, kind=kind)
++            db.session.add(category)
++            db.session.flush()
++            categories[(name.lower(), kind)] = category
++
++        db.session.add(Transaction(
++            user_id=user_id, account_id=account_id, category_id=category.id,
++            amount=abs(amount), kind=kind, date=date, comment=cell("comment")[:255] or None,
++        ))
++        imported += 1
++
++    db.session.commit()
++    return imported, errors
+diff --git a/app/routes.py b/app/routes.py
+index f499a1d..e98fcdd 100644
+--- a/app/routes.py
++++ b/app/routes.py
+@@ -3,6 +3,7 @@ from decimal import Decimal
+ 
+ from flask import (
+     Blueprint,
++    abort,
+     current_app,
+     flash,
+     redirect,
+@@ -33,6 +34,7 @@ from app.forms import (
+     BudgetForm,
+     CategoryForm,
+     ChangePasswordForm,
++    ImportCSVForm,
+     LoginForm,
+     RegisterForm,
+     RequestResetForm,
+@@ -40,6 +42,8 @@ from app.forms import (
+     TransactionForm,
+     MONTHS,
+ )
++from app.importer import ImportError_ as ImportFileError
++from app.importer import import_transactions_csv
+ from app.models import Account, Category, User
+ from app.transaction import (
+     add_transaction,
+@@ -50,6 +54,8 @@ from app.transaction import (
+ 
+ main_bp = Blueprint("main", __name__)
+ 
++MAX_UPLOAD_BYTES = 1024 * 1024
++
+ DEFAULT_CATEGORIES = [
+     ("Еда", Category.KIND_EXPENSE),
+     ("Транспорт", Category.KIND_EXPENSE),
+@@ -454,6 +460,43 @@ def delete_transaction(transaction_id):
+     return redirect(url_for("main.transactions"))
+ 
+ 
++@main_bp.route("/transactions/import", methods=["GET", "POST"])
++@login_required
++def import_transactions():
++    form = ImportCSVForm()
++    accounts = Account.query.filter_by(user_id=current_user.id).order_by(Account.name).all()
++    if not accounts:
++        flash("Сначала создайте счёт.", "warning")
++        return redirect(url_for("main.create_account"))
++    form.account_id.choices = [SelectChoice(a.id, a.name) for a in accounts]
++
++    if form.validate_on_submit():
++        if not any(a.id == form.account_id.data for a in accounts):
++            abort(404)
++        raw = form.file.data.read(MAX_UPLOAD_BYTES + 1)
++        try:
++            if len(raw) > MAX_UPLOAD_BYTES:
++                raise ImportFileError("Файл больше 1 МБ.")
++            imported, errors = import_transactions_csv(
++                current_user.id, form.account_id.data, raw
++            )
++        except ImportFileError as error:
++            flash(str(error), "danger")
++        else:
++            if imported:
++                flash(f"Импортировано операций: {imported}.", "success")
++            for error in errors[:10]:
++                flash(error, "warning")
++            if len(errors) > 10:
++                flash(f"…и ещё ошибок: {len(errors) - 10}.", "warning")
++            if imported:
++                return redirect(url_for("main.transactions"))
++            if not errors:
++                flash("В файле нет операций.", "warning")
++
++    return render_template("import_form.html", form=form)
++
++
+ # --- БЮДЖЕТЫ --------------------------------------------------------------
+ def _month_year_from_args():
+     """Месяц и год из ?month=&year=; при ошибке — текущие."""
+diff --git a/app/templates/import_form.html b/app/templates/import_form.html
+new file mode 100644
+index 0000000..4b060a4
+--- /dev/null
++++ b/app/templates/import_form.html
+@@ -0,0 +1,33 @@
++{% extends "base.html" %}
++{% from "_macros.html" import form_field %}
++
++{% block title %}Импорт CSV — FinanceTracker{% endblock %}
++{% block page_title %}Импорт из CSV{% endblock %}
++
++{% block content %}
++<div class="transaction-form-page">
++
++    <div class="transaction-form-header">
++        <h2>Импорт банковской выписки</h2>
++        <p>Первая строка файла — заголовки <code>date;amount;category;comment</code>.
++           Отрицательная сумма — расход, положительная — доход. Максимум 1000 строк, 1 МБ.</p>
++    </div>
++
++    <div class="transaction-form-card">
++        <form method="POST" enctype="multipart/form-data">
++            {{ form.hidden_tag() }}
++
++            <div class="transaction-form-grid">
++                {{ form_field(form.account_id, full=true) }}
++                {{ form_field(form.file, full=true, accept=".csv") }}
++            </div>
++
++            <div class="transaction-form-actions">
++                {{ form.submit(class="add-transaction-btn") }}
++                <a href="{{ url_for('main.transactions') }}" class="transaction-cancel-btn">Отмена</a>
++            </div>
++        </form>
++    </div>
++
++</div>
++{% endblock %}
+diff --git a/app/templates/transactions.html b/app/templates/transactions.html
+index eaada8e..31ef88c 100644
+--- a/app/templates/transactions.html
++++ b/app/templates/transactions.html
+@@ -15,6 +15,7 @@
+         </div>
+ 
+         <div class="d-flex gap-2 flex-wrap">
++            <a href="{{ url_for('main.import_transactions') }}" class="btn btn-outline-secondary">Импорт CSV</a>
+             <a href="{{ url_for('main.add_transaction_page') }}" class="add-transaction-btn">
+                 + Добавить операцию
+             </a>
+diff --git a/examples/bank_statement.csv b/examples/bank_statement.csv
+new file mode 100644
+index 0000000..4dd4621
+--- /dev/null
++++ b/examples/bank_statement.csv
+@@ -0,0 +1,4 @@
++date;amount;category;comment
++2026-12-01;-350,50;Еда;Обед
++02.12.2026;120000;Зарплата;Аванс
++2026-12-03 18:30;-60;Транспорт;Метро
+diff --git a/tests/test_import.py b/tests/test_import.py
+new file mode 100644
+index 0000000..bf2d234
+--- /dev/null
++++ b/tests/test_import.py
+@@ -0,0 +1,97 @@
++import io
++from decimal import Decimal
++
++import pytest
++
++from app.extensions import db
++from app.finance_models import Transaction
++from app.importer import ImportError_, parse_csv
++from app.models import Account, Category, User
++
++
++@pytest.fixture
++def account(auth, client):
++    auth()
++    user = User.query.first()
++    acc = Account(user_id=user.id, name="Карта", type="card", initial_balance=0)
++    db.session.add(acc)
++    db.session.commit()
++    return acc
++
++
++def upload(client, account, content, name="s.csv"):
++    if isinstance(content, str):
++        content = content.encode("utf-8")
++    return client.post(
++        "/transactions/import",
++        data={"account_id": account.id, "file": (io.BytesIO(content), name)},
++        content_type="multipart/form-data",
++        follow_redirects=True,
++    )
++
++
++def test_import_semicolon_utf8(client, account):
++    csv_text = (
++        "date;amount;category;comment\n"
++        "2026-12-01;-350,50;Еда;Обед\n"
++        "02.12.2026;120 000;Зарплата;Аванс\n"
++        "2026-12-03 18:30;-60;Кафе;\n"
++    )
++    page = upload(client, account, csv_text)
++    assert "Импортировано операций: 3".encode() in page.data
++
++    rows = {t.comment: t for t in Transaction.query}
++    assert rows["Обед"].amount == Decimal("350.50") and rows["Обед"].kind == "expense"
++    assert rows["Аванс"].kind == "income" and rows["Аванс"].amount == Decimal("120000")
++    # существующая категория переиспользована, новая создана
++    assert Category.query.filter_by(name="Еда").count() == 1
++    assert Category.query.filter_by(name="Кафе", kind="expense").count() == 1
++
++
++def test_import_cp1251_comma_and_russian_headers(client, account):
++    raw = "Дата,Сумма,Категория,Описание\n2026-12-01,-10.5,Еда,Хлеб\n".encode("cp1251")
++    assert "Импортировано операций: 1".encode() in upload(client, account, raw).data
++
++
++def test_bad_rows_are_reported_and_good_rows_imported(client, account):
++    csv_text = "date,amount,category\n2026-12-01,-10,Еда\nвчера,-5,Еда\n2026-12-02,abc,Еда\n2026-12-02,0,Еда\n2026-12-02,5,\n"
++    page = upload(client, account, csv_text)
++    assert "Импортировано операций: 1".encode() in page.data
++    assert "Строка 3".encode() in page.data and "Строка 6".encode() in page.data
++    assert Transaction.query.count() == 1
++
++
++@pytest.mark.parametrize("content,message", [
++    ("", "Файл пустой"),
++    ("a,b,c\n1,2,3\n", "Не найдено"),
++    (b"\xff\xfe\x00\x81" * 10, "Не найдено"),
++])
++def test_unusable_files(client, account, content, message):
++    page = upload(client, account, content)
++    assert Transaction.query.count() == 0
++    assert page.status_code == 200
++
++
++def test_rejects_wrong_extension_and_missing_file(client, account):
++    assert "Нужен файл .csv".encode() in upload(client, account, "x", name="a.exe").data
++    page = client.post("/transactions/import", data={"account_id": account.id})
++    assert "Выберите файл".encode() in page.data
++
++
++def test_too_many_rows():
++    body = "date,amount,category\n" + "2026-12-01,-1,Еда\n" * 1001
++    with pytest.raises(ImportError_):
++        parse_csv(body.encode())
++
++
++def test_cannot_import_into_foreign_account(client, account, auth):
++    client.post("/logout")
++    auth("other@example.com")
++    page = upload(client, account, "date,amount,category\n2026-12-01,-1,Еда\n")
++    assert Transaction.query.count() == 0
++    assert page.status_code in (200, 404)
++
++
++def test_example_file_works(client, account):
++    with open("examples/bank_statement.csv", "rb") as f:
++        assert "Импортировано операций: 3".encode() in upload(client, account, f.read()).data
+-- 
+2.43.0
+
+
+From 15922823b68ea1e2a3c5238ef1d442ad81c56915 Mon Sep 17 00:00:00 2001
+From: Claude <claude@anthropic.com>
+Date: Mon, 21 Dec 2026 01:07:59 +0000
+Subject: [PATCH 7/7] =?UTF-8?q?Docker,=20=D0=BE=D0=BA=D1=80=D1=83=D0=B6?=
+ =?UTF-8?q?=D0=B5=D0=BD=D0=B8=D0=B5=20=D0=B8=20=D0=B4=D0=BE=D0=BA=D1=83?=
+ =?UTF-8?q?=D0=BC=D0=B5=D0=BD=D1=82=D0=B0=D1=86=D0=B8=D1=8F?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Dockerfile: порт 5000 и точка входа run:app (был несуществующий wsgi)
+- docker-compose: healthcheck БД и depends_on service_healthy, чтобы миграции
+  не падали при старте; SECRET_KEY из окружения; убран устаревший version
+- добавлен .env.example
+- README переписан: функции, запуск локально и в Docker, тесты, структура
+---
+ .env.example            |  13 ++++++
+ Dockerfile              |   5 +-
+ README.md               | 100 +++++++++++++++++++++++++++++-----------
+ docker-compose.yml      |  24 +++++-----
+ tests/test_analytics.py |   1 -
+ 5 files changed, 101 insertions(+), 42 deletions(-)
+ create mode 100644 .env.example
+
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..9c1b8fd
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,13 @@
++# Скопируйте в .env и заполните. Файл .env в git не попадает.
++SECRET_KEY=замените-на-длинную-случайную-строку
++# DATABASE_URL=postgresql+psycopg2://user:password@localhost:5432/finance
++
++# Почта для сброса пароля. При MAIL_SUPPRESS_SEND=1 письма не уходят,
++# а ссылка сброса печатается в консоль/лог приложения.
++MAIL_SUPPRESS_SEND=1
++# MAIL_SERVER=smtp.example.com
++# MAIL_PORT=587
++# MAIL_USE_TLS=1
++# MAIL_USERNAME=
++# MAIL_PASSWORD=
++# MAIL_DEFAULT_SENDER=noreply@example.com
+diff --git a/Dockerfile b/Dockerfile
+index 3fce4b8..e1cdc01 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -10,6 +10,7 @@ RUN pip install --no-cache-dir -r requirements.txt
+ 
+ COPY . .
+ 
+-EXPOSE 8000
++EXPOSE 5000
+ 
+-CMD ["sh", "-c", "flask --app wsgi db upgrade && gunicorn -b 0.0.0.0:8000 wsgi:app"]
+\ No newline at end of file
++# Применяем миграции и запускаем gunicorn (в проекте нет wsgi.py — точка входа run:app)
++CMD ["sh", "-c", "flask --app run db upgrade && gunicorn --bind 0.0.0.0:5000 run:app"]
+diff --git a/README.md b/README.md
+index 573edd1..692bd24 100644
+--- a/README.md
++++ b/README.md
+@@ -1,28 +1,74 @@
+-# Finance Tracker (Трекер личных финансов)
+-
+-## Описание проекта
+-Веб-приложение на Flask для управления личными финансами. Пользователи могут регистрироваться, создавать счета и вести учет.
+-
+-## Реализованные функции (Модуль Бэкенд 1)
+-- **Аутентификация:** Регистрация, вход, выход, смена пароля и сброс пароля (через временную ссылку).
+-- **Счета:** Модели `Account` (карта, наличные) и `Category` (доходы/расходы).
+-- **Автоматизация:** При регистрации нового пользователя автоматически создаются базовые категории (Еда, Транспорт, Зарплата).
+-- **Инфраструктура:** Настроен Docker (Flask + PostgreSQL), написаны тесты (pytest).
+-
+-## Инструкция по локальному запуску
+-1. Клонируйте репозиторий.
+-2. Создайте виртуальное окружение: `python -m venv venv`
+-3. Активируйте его: `venv\Scripts\activate` (Windows)
+-4. Установите зависимости: `pip install -r requirements.txt`
+-5. Примените миграции: `python -m flask --app run db upgrade`
+-6. Запустите сервер: `python run.py`
+-7. Перейдите по адресу: `http://127.0.0.1:5000`
+-
+-## Запуск через Docker
+-1. Выполните: `docker-compose up --build`
+-2. Приложение будет доступно по адресу: `http://localhost:5000`
+-
+-## Запуск тестов
+-Выполните в терминале:
++# Finance Tracker — трекер личных финансов
++
++Веб-приложение на Flask для учёта доходов и расходов, месячных бюджетов и аналитики.
++
++## Реализованные функции
++
++**Аутентификация**
++- регистрация, вход и выход, смена пароля;
++- сброс пароля по одноразовой ссылке из письма (действует 30 минут).
++
++**Учёт финансов**
++- счета (карта, наличные) с текущим балансом;
++- категории доходов и расходов: свои можно добавлять и удалять;
++- операции: создание, просмотр, редактирование, удаление;
++- поиск по комментарию, фильтры по типу, категории, счёту и периоду, постраничный вывод;
++- импорт банковской выписки из CSV (пример: `examples/bank_statement.csv`).
++
++**Бюджеты и аналитика**
++- месячные лимиты по категориям расходов (CRUD) с прогресс-барами: норма / ≥80% / превышение;
++- графики Chart.js: динамика доходов и расходов по месяцам, расходы по категориям, выбор периода.
++
++**Прочее**
++- валидация форм с сообщениями об ошибках, CSRF-защита, каждый пользователь видит только свои данные;
++- Bootstrap 5, PostgreSQL (Docker) / SQLite (локально), Docker Compose, тесты pytest.
++
++## Запуск локально
++
++```bash
++git clone https://github.com/yasykanton522/FinanceTracker11
++cd FinanceTracker11
++python -m venv venv
++source venv/bin/activate        # Windows: venv\Scripts\activate
++pip install -r requirements.txt
++cp .env.example .env            # при желании задайте SECRET_KEY
++python -m flask --app run db upgrade
++python run.py
++```
++
++Откройте http://127.0.0.1:5000. По умолчанию используется SQLite (`instance/app.db`).
++
++**Сброс пароля без SMTP.** Пока `MAIL_SUPPRESS_SEND=1` (значение по умолчанию), письмо не отправляется,
++а ссылка для сброса печатается в консоль, где запущено приложение. Для настоящей отправки задайте
++`MAIL_SUPPRESS_SEND=0` и параметры `MAIL_SERVER`, `MAIL_PORT`, `MAIL_USE_TLS`, `MAIL_USERNAME`, `MAIL_PASSWORD`.
++
++## Запуск в Docker
++
++```bash
++docker compose up --build
++```
++
++Приложение: http://localhost:5000 (Flask + gunicorn + PostgreSQL, миграции применяются при старте).
++Свой ключ: `SECRET_KEY=... docker compose up --build`.
++
++## Тесты
++
+ ```bash
+-pytest
+\ No newline at end of file
++pytest
++```
++
++Тесты используют отдельную БД в памяти и не затрагивают рабочую базу.
++
++## Структура
++
++```
++app/
++  routes.py         маршруты
++  forms.py          формы и валидация
++  models.py, finance_models.py   модели (пользователь, счета, категории, операции, лимиты)
++  transaction.py, budgets.py, analytics.py, importer.py   бизнес-логика
++  auth.py           токены сброса пароля и письма
++  templates/, static/
++migrations/         Alembic
++tests/              pytest
++```
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 46a4366..b3fe990 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -1,5 +1,3 @@
+-version: '3.8'
+-
+ services:
+   db:
+     image: postgres:15-alpine
+@@ -9,22 +7,24 @@ services:
+       POSTGRES_DB: finance
+     volumes:
+       - postgres_data:/var/lib/postgresql/data/
+-    ports:
+-      - "5432:5432"
++    healthcheck:
++      test: ["CMD-SHELL", "pg_isready -U user -d finance"]
++      interval: 3s
++      timeout: 3s
++      retries: 20
+ 
+   web:
+     build: .
+     ports:
+       - "5000:5000"
+     environment:
+-      - DATABASE_URL=postgresql+psycopg2://user:password@db:5432/finance
+-      - SECRET_KEY=super-secret-key-123
++      DATABASE_URL: postgresql+psycopg2://user:password@db:5432/finance
++      # Задайте свой ключ в .env или переменной окружения: SECRET_KEY=...
++      SECRET_KEY: ${SECRET_KEY:-change-me-in-production}
++      MAIL_SUPPRESS_SEND: ${MAIL_SUPPRESS_SEND:-1}
+     depends_on:
+-      - db
+-    # Применяем миграции и запускаем сервер
+-    command: >
+-      sh -c "python -m flask --app run db upgrade &&
+-             gunicorn --bind 0.0.0.0:5000 run:app"
++      db:
++        condition: service_healthy  # ждём готовности БД, иначе миграции падают при старте
+ 
+ volumes:
+-  postgres_data:
+\ No newline at end of file
++  postgres_data:
+diff --git a/tests/test_analytics.py b/tests/test_analytics.py
+index 7d72f8d..7e86245 100644
+--- a/tests/test_analytics.py
++++ b/tests/test_analytics.py
+@@ -1,7 +1,6 @@
+ import json
+ import re
+ from datetime import datetime
+-from decimal import Decimal
+ 
+ import pytest
+ 
+-- 
+2.43.0
+
