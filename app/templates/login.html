@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -25,6 +24,16 @@
                 Войдите в свой финансовый кабинет
             </p>
 
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    {% for category, message in messages %}
+                        <div class="alert alert-{{ category }}">
+                            {{ message }}
+                        </div>
+                    {% endfor %}
+                {% endif %}
+            {% endwith %}
+
             <form method="POST">
 
                 {{ form.hidden_tag() }}
@@ -35,6 +44,9 @@
                         id="email",
                         placeholder="example@mail.com"
                     ) }}
+                    {% for error in form.email.errors %}
+                        <div class="field-error">{{ error }}</div>
+                    {% endfor %}
                 </div>
 
                 <div class="auth-field">
@@ -43,6 +55,9 @@
                         id="password",
                         placeholder="Введите пароль"
                     ) }}
+                    {% for error in form.password.errors %}
+                        <div class="field-error">{{ error }}</div>
+                    {% endfor %}
                 </div>
 
                 <button type="submit" class="auth-button">

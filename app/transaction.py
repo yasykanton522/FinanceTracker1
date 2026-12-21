@@ -1,6 +1,5 @@
-
 from decimal import Decimal, InvalidOperation
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 
 from .extensions import db
 from .finance_models import Transaction
@@ -41,9 +40,24 @@ def validate_transaction(user_id, account_id, category_id, amount, kind):
     return amount
 
 
+def _normalize_comment(comment):
+    if comment is None:
+        return None
+    cleaned = str(comment).strip()
+    return cleaned or None
+
+
+def _normalize_date_bound(value, is_end=False):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value
+    bound_time = time.max if is_end else time.min
+    return datetime.combine(value, bound_time, tzinfo=timezone.utc)
+
+
 def add_transaction(user_id, account_id, category_id,
                     amount, kind, date=None, comment=None):
-
     amount = validate_transaction(
         user_id, account_id, category_id, amount, kind
     )
@@ -55,11 +69,15 @@ def add_transaction(user_id, account_id, category_id,
         amount=amount,
         kind=kind,
         date=date or datetime.now(timezone.utc),
-        comment=comment
+        comment=_normalize_comment(comment)
     )
 
     db.session.add(transaction)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
 
     return transaction
 
@@ -68,11 +86,10 @@ def get_transactions(user_id, page=1, per_page=10,
                      search=None, category_id=None,
                      account_id=None, date_from=None,
                      date_to=None):
-
     query = Transaction.query.filter_by(user_id=user_id)
 
-    if search:
-        query = query.filter(Transaction.comment.ilike(f"%{search}%"))
+    if search and search.strip():
+        query = query.filter(Transaction.comment.ilike(f"%{search.strip()}%"))
 
     if category_id is not None:
         query = query.filter_by(category_id=category_id)
@@ -80,11 +97,13 @@ def get_transactions(user_id, page=1, per_page=10,
     if account_id is not None:
         query = query.filter_by(account_id=account_id)
 
-    if date_from:
-        query = query.filter(Transaction.date >= date_from)
+    start_dt = _normalize_date_bound(date_from, is_end=False)
+    if start_dt is not None:
+        query = query.filter(Transaction.date >= start_dt)
 
-    if date_to:
-        query = query.filter(Transaction.date <= date_to)
+    end_dt = _normalize_date_bound(date_to, is_end=True)
+    if end_dt is not None:
+        query = query.filter(Transaction.date <= end_dt)
 
     return query.order_by(
         Transaction.date.desc()
@@ -96,7 +115,6 @@ def get_transactions(user_id, page=1, per_page=10,
 
 
 def update_transaction(user_id, transaction_id, **changes):
-
     transaction = Transaction.query.filter_by(
         id=transaction_id,
         user_id=user_id
@@ -119,19 +137,22 @@ def update_transaction(user_id, transaction_id, **changes):
     transaction.amount = amount
     transaction.kind = kind
 
-    if "date" in changes:
+    if "date" in changes and changes["date"] is not None:
         transaction.date = changes["date"]
 
     if "comment" in changes:
-        transaction.comment = changes["comment"]
+        transaction.comment = _normalize_comment(changes["comment"])
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
 
     return transaction
 
 
 def delete_transaction(user_id, transaction_id):
-
     transaction = Transaction.query.filter_by(
         id=transaction_id,
         user_id=user_id
@@ -141,11 +162,14 @@ def delete_transaction(user_id, transaction_id):
         raise ValueError("Транзакция не найдена")
 
     db.session.delete(transaction)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
 
 
 def calculate_account_balance(user_id, account_id):
-
     account = Account.query.filter_by(
         id=account_id,
         user_id=user_id
@@ -170,4 +194,17 @@ def calculate_account_balance(user_id, account_id):
         kind="expense"
     ).scalar()
 
-    return account.initial_balance + income - expense
+    initial = Decimal(str(account.initial_balance or 0))
+    return initial + Decimal(str(income or 0)) - Decimal(str(expense or 0))
+
+
+def get_accounts_with_balances(user_id):
+    accounts = Account.query.filter_by(user_id=user_id).all()
+    result = []
+    for account in accounts:
+        balance = calculate_account_balance(user_id, account.id)
+        result.append({
+            "account": account,
+            "balance": balance,
+        })
+    return result

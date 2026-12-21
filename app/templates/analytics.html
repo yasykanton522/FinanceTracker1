@@ -1,4 +1,3 @@
-
 {% extends "base.html" %}
 
 {% block title %}Аналитика — FinanceTracker{% endblock %}
@@ -6,25 +5,29 @@
 
 {% block content %}
 
+{% set summary = dashboard_summary or {'income': 0, 'expenses': 0, 'balance': 0} %}
+{% set monthly = monthly_summary or {'labels': [], 'income': [], 'expenses': []} %}
+{% set categories_exp = category_expenses or {'labels': [], 'values': []} %}
+
 <div class="analytics-page">
 
     <div class="analytics-summary">
 
         <div class="analytics-card">
             <span>Общий доход</span>
-            <h2 class="positive">{{ "%.2f"|format(dashboard_summary.income) }} ₽</h2>
-            <p>За текущий месяц</p>
+            <h2 class="positive">{{ "%.2f"|format((summary.income or 0)|float) }} ₽</h2>
+            <p>За месяц</p>
         </div>
 
         <div class="analytics-card">
             <span>Общие расходы</span>
-            <h2 class="negative">{{ "%.2f"|format(dashboard_summary.expenses) }} ₽</h2>
-            <p>За текущий месяц</p>
+            <h2 class="negative">{{ "%.2f"|format((summary.expenses or 0)|float) }} ₽</h2>
+            <p>За месяц</p>
         </div>
 
         <div class="analytics-card">
             <span>Разница</span>
-            <h2>{{ "%.2f"|format(dashboard_summary.balance) }} ₽</h2>
+            <h2>{{ "%.2f"|format((summary.balance or 0)|float) }} ₽</h2>
             <p>Доходы минус расходы</p>
         </div>
 
@@ -32,12 +35,16 @@
 
     <div class="analytics-section">
         <h2>Динамика финансов</h2>
-        <canvas id="monthlyChart"></canvas>
+        <div class="chart-box">
+            <canvas id="monthlyChart"></canvas>
+        </div>
     </div>
 
     <div class="analytics-section">
         <h2>Расходы по категориям</h2>
-        <canvas id="categoryChart"></canvas>
+        <div class="chart-box">
+            <canvas id="categoryChart"></canvas>
+        </div>
     </div>
 
 </div>
@@ -45,12 +52,12 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
 <script>
-    const monthlyLabels = {{ monthly_summary.labels | tojson }};
-    const monthlyIncome = {{ monthly_summary.income | tojson }};
-    const monthlyExpenses = {{ monthly_summary.expenses | tojson }};
+    const monthlyLabels = {{ (monthly.labels or []) | tojson }};
+    const monthlyIncome = {{ (monthly.income or []) | tojson }};
+    const monthlyExpenses = {{ (monthly.expenses or []) | tojson }};
 
-    const categoryLabels = {{ category_expenses.labels | tojson }};
-    const categoryValues = {{ category_expenses['values'] | tojson }};
+    const categoryLabels = {{ (categories_exp.labels or []) | tojson }};
+    const categoryValues = {{ (categories_exp['values'] if categories_exp and 'values' in categories_exp else []) | tojson }};
 
     new Chart(document.getElementById('monthlyChart'), {
         type: 'line',
@@ -61,15 +68,17 @@
                     label: 'Доходы',
                     data: monthlyIncome,
                     borderColor: '#36c995',
-                    backgroundColor: 'rgba(54, 201, 149, 0.1)',
-                    tension: 0.3
+                    backgroundColor: 'rgba(54, 201, 149, 0.12)',
+                    tension: 0.3,
+                    fill: true
                 },
                 {
                     label: 'Расходы',
                     data: monthlyExpenses,
                     borderColor: '#ff5c70',
-                    backgroundColor: 'rgba(255, 92, 112, 0.1)',
-                    tension: 0.3
+                    backgroundColor: 'rgba(255, 92, 112, 0.12)',
+                    tension: 0.3,
+                    fill: true
                 }
             ]
         },
